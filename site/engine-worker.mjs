@@ -496,6 +496,17 @@ self.onmessage = async ({ data: msg }) => {
       setLastWorkloadScaling: (v) => { lastWorkloadScaling = v; },
       postMessage: (p, t) => self.postMessage(p, t),
     });
+  } catch (err) {
+    if (err instanceof WebAssembly.RuntimeError) {
+      omegaWasmV128 = null;
+    }
+    self.postMessage({
+      kind: "worker-error",
+      id: msg.id,
+      ok: false,
+      wasmTrap: err instanceof WebAssembly.RuntimeError,
+      error: String(err?.message || err),
+    });
   } finally {
     pendingCommands = Math.max(0, pendingCommands - 1);
   }

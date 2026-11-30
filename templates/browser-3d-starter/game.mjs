@@ -531,6 +531,17 @@ async function boot() {
     }
   }
 
+  const h1Credit = document.querySelector(".title-focal .title-h1");
+  if (h1Credit && !document.querySelector('.title-focal a[href*="aienos.com/verdant"]')) {
+    const credit = document.createElement("a");
+    credit.href = "https://www.aienos.com/verdant/";
+    credit.target = "_blank";
+    credit.rel = "noopener";
+    credit.textContent = "Powered by Omega Helix";
+    credit.style.cssText = "font-size:0.74rem;color:inherit;text-decoration:none;opacity:0.82;margin-top:-4px;margin-bottom:4px;display:inline-block;";
+    h1Credit.insertAdjacentElement("afterend", credit);
+  }
+
   const autostart = params.get("autostart") === "1";
   resetArenaRun(autostart);
   ready = true;

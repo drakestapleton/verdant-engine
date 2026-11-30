@@ -58,12 +58,8 @@ pub fn encode_stch2_rs48(
         let mut shards = Vec::with_capacity(8);
         for s in 0..8 {
             let off = s * one_sz;
-            let index = u32::from_le_bytes([
-                body[off],
-                body[off + 1],
-                body[off + 2],
-                body[off + 3],
-            ]);
+            let index =
+                u32::from_le_bytes([body[off], body[off + 1], body[off + 2], body[off + 3]]);
             let digest = u64::from_le_bytes([
                 body[off + 4],
                 body[off + 5],
@@ -135,39 +131,40 @@ pub fn session_sign_or_verify(
     message: &[u8],
 ) -> Result<u64, TensorComputeError> {
     let batches = [(verify_mode, epoch, nonce, key, sig, message)];
-    let mut res = pool.execute_sharded(&batches, |worker, _idx, &(vmode, ep, nc, k, sg, msg)| {
-        let (hdr, plen) = checked_frame_header(
-            WIRE_MAGIC_VOMM,
-            OP_SESSION_VERIFY,
-            48,
-            &[("message", msg.len(), 1)],
-        )?;
-        let mut req = Vec::with_capacity(plen);
-        req.extend_from_slice(&(u32::from(vmode)).to_le_bytes());
-        req.extend_from_slice(&ep.to_le_bytes());
-        req.extend_from_slice(&nc.to_le_bytes());
-        req.extend_from_slice(&k[0].to_le_bytes());
-        req.extend_from_slice(&k[1].to_le_bytes());
-        req.extend_from_slice(&sg.to_le_bytes());
-        req.extend_from_slice(&(msg.len() as u32).to_le_bytes());
-        req.extend_from_slice(msg);
-        let (status, body) = worker.round_trip(WIRE_MAGIC_VOMM, &hdr, &req)?;
-        if status == STATUS_SIG_FORGED {
-            return Err(err_spec(
-                "forged session signature refused by Omega mesh worker (status=71)",
-            ));
-        }
-        if status == STATUS_NONCE_REPLAY {
-            return Err(err_spec(
-                "replayed (epoch, nonce) refused by Omega mesh worker (status=77)",
-            ));
-        }
-        if status != STATUS_OK || body.len() != 8 {
-            return Err(err_spec("Omega session auth worker failed"));
-        }
-        Ok(u64::from_le_bytes([
-            body[0], body[1], body[2], body[3], body[4], body[5], body[6], body[7],
-        ]))
-    })?;
+    let mut res =
+        pool.execute_sharded(&batches, |worker, _idx, &(vmode, ep, nc, k, sg, msg)| {
+            let (hdr, plen) = checked_frame_header(
+                WIRE_MAGIC_VOMM,
+                OP_SESSION_VERIFY,
+                48,
+                &[("message", msg.len(), 1)],
+            )?;
+            let mut req = Vec::with_capacity(plen);
+            req.extend_from_slice(&(u32::from(vmode)).to_le_bytes());
+            req.extend_from_slice(&ep.to_le_bytes());
+            req.extend_from_slice(&nc.to_le_bytes());
+            req.extend_from_slice(&k[0].to_le_bytes());
+            req.extend_from_slice(&k[1].to_le_bytes());
+            req.extend_from_slice(&sg.to_le_bytes());
+            req.extend_from_slice(&(msg.len() as u32).to_le_bytes());
+            req.extend_from_slice(msg);
+            let (status, body) = worker.round_trip(WIRE_MAGIC_VOMM, &hdr, &req)?;
+            if status == STATUS_SIG_FORGED {
+                return Err(err_spec(
+                    "forged session signature refused by Omega mesh worker (status=71)",
+                ));
+            }
+            if status == STATUS_NONCE_REPLAY {
+                return Err(err_spec(
+                    "replayed (epoch, nonce) refused by Omega mesh worker (status=77)",
+                ));
+            }
+            if status != STATUS_OK || body.len() != 8 {
+                return Err(err_spec("Omega session auth worker failed"));
+            }
+            Ok(u64::from_le_bytes([
+                body[0], body[1], body[2], body[3], body[4], body[5], body[6], body[7],
+            ]))
+        })?;
     Ok(res.pop().unwrap_or(0))
 }

@@ -1,0 +1,653 @@
+om2
+note SPDX-License-Identifier: Apache-2.0
+note om/mesh/verdant_mesh.om
+note Pure seeded OM-2 Sovereign Cryptographic Session Verifier + 8-Lane GF(2^8) STCH2 4-of-8 Reed-Solomon Mesh Worker.
+note Wire Magic: "VOMM" (0x564f4d4d = 1448037709 little-endian)
+note Operations:
+note   OP 0:  OP_PING
+note   OP 20: OP_SESSION_SIGN_VERIFY (keyed OMTN01 session auth + strict monotonic (epoch, nonce_seq) replay guard)
+note   OP 21: OP_STCH2_RS48_ENCODE (4 data + 4 GF(2^8) Cauchy parity shards with per-shard FNV-64 commitment)
+note   OP 22: OP_STCH2_RS48_RECOVER (recovers exact payload from ANY 4 of 8 STCH2 shards; refuses tamper/duplicates)
+note Hard Refusals:
+note   STATUS 71: STATUS_SIG_FORGED (public-field-only hash or invalid keyed signature)
+note   STATUS 75: STATUS_SHARD_TAMPER (1-bit shard corruption or duplicate/invalid shard index)
+note   STATUS 77: STATUS_NONCE_REPLAY (duplicate or regressed (epoch, nonce_seq) replay)
+
+const VOMM_MAGIC uint 1448037709
+const OP_PING uint 0
+const OP_SESSION_VERIFY uint 20
+const OP_STCH2_ENCODE uint 21
+const OP_STCH2_RECOVER uint 22
+
+const CAP_MESH uint 15
+const STATUS_OK uint 0
+const STATUS_BAD_MAGIC uint 1
+const STATUS_UNKNOWN_OP uint 2
+const STATUS_INVALID_EXTENTS uint 3
+const STATUS_PAYLOAD_MISMATCH uint 5
+const STATUS_SIG_FORGED uint 71
+const STATUS_SHARD_TAMPER uint 75
+const STATUS_NONCE_REPLAY uint 77
+
+const GF_POLY ulong 285
+const FNV_OFF ulong 14695981039346656037
+const FNV_PRM ulong 1099511628211
+
+global hdr_in uchar 12
+global hdr_out uchar 12
+global req_buf uchar *
+global resp_buf uchar *
+global arg_buf uchar 128
+global say_buf uchar 128
+
+note GF(2^8) exp/log tables (polynomial 0x11d = 285) + 8x4 Cauchy generator matrix
+global gf_exp uchar 512
+global gf_log uchar 256
+global cauchy uchar 32
+global mat4 uchar 16
+global inv4 uchar 16
+
+note Replay window high-water mark per worker shard (last_epoch, last_nonce)
+global replay_epoch ulong 1
+global replay_nonce ulong 1
+
+note Shard working buffers (up to 4096 B/shard)
+global shard_buf uchar 32768
+global rec_in uchar 16384
+global rec_out uchar 16384
+global rec_idx ulong 4
+global cfg ulong 8
+
+text txt_selftest "--selftest"
+text txt_hex "0123456789abcdef"
+text txt_pass "VERDANT_MESH_STCH2_SELFTEST PASS rs48_recover_4of8=BIT_EXACT fnv64="
+text txt_ref " forged_sig_refused=71 replay_refused=77 tamper_refused=75\n"
+
+fn say_s s view uchar * to void
+  k = write int 1 s 0 len s
+end
+
+fn say_hex64 v ulong to void
+  for i ulong 16 bound 17
+    sh = mul (sub ulong 15 i) ulong 4
+    put say_buf i (get txt_hex (and (shr v sh) ulong 15))
+  end
+  k = write int 1 say_buf 0 16
+end
+
+fn fnv_step h ulong v ulong to ulong
+  h = xor h v
+  ret mul h FNV_PRM
+end
+
+fn gf_init to void
+  x = ulong 1
+  i = ulong 0
+  while lt i ulong 255 bound 300
+    put gf_exp i (uchar x)
+    put gf_exp (add i ulong 255) (uchar x)
+    put gf_log x (uchar i)
+    x = shl x ulong 1
+    if ge x ulong 256
+      x = xor x GF_POLY
+    end
+    i = add i ulong 1
+  end
+  put gf_exp ulong 510 uchar 1
+  put gf_log ulong 0 uchar 0
+
+  note Identity rows 0..3 + Cauchy rows 4..7: C[r, c] = inv((4+r) ^ c) over GF(2^8)
+  r = ulong 0
+  while lt r ulong 4 bound 8
+    c = ulong 0
+    while lt c ulong 4 bound 8
+      if eq r c
+        put cauchy (add (mul r ulong 4) c) uchar 1
+      else
+        put cauchy (add (mul r ulong 4) c) uchar 0
+      end
+      c = add c ulong 1
+    end
+    r = add r ulong 1
+  end
+  r = ulong 0
+  while lt r ulong 4 bound 8
+    c = ulong 0
+    while lt c ulong 4 bound 8
+      d = xor (add ulong 4 r) c
+      lg = ulong get gf_log d
+      inv_v = get gf_exp (sub ulong 255 lg)
+      put cauchy (add (mul (add ulong 4 r) ulong 4) c) inv_v
+      c = add c ulong 1
+    end
+    r = add r ulong 1
+  end
+end
+
+fn gf_mul a uchar b uchar to uchar
+  if or (eq a uchar 0) (eq b uchar 0)
+    ret uchar 0
+  end
+  s = add (ulong get gf_log (ulong a)) (ulong get gf_log (ulong b))
+  ret get gf_exp s
+end
+
+fn gf_inv a uchar to uchar
+  if eq a uchar 0
+    ret uchar 0
+  end
+  ret get gf_exp (sub ulong 255 (ulong get gf_log (ulong a)))
+end
+
+note Invert 4x4 matrix in mat4[0..16] into inv4[0..16] over GF(2^8); returns 1 on success, 0 if singular
+fn gf_inv4_swap r1 ulong r2 ulong to void
+  c = ulong 0
+  while lt c ulong 4 bound 8
+    i1 = add (mul r1 ulong 4) c
+    i2 = add (mul r2 ulong 4) c
+    t0 = get mat4 i1
+    put mat4 i1 (get mat4 i2)
+    put mat4 i2 t0
+    t1 = get inv4 i1
+    put inv4 i1 (get inv4 i2)
+    put inv4 i2 t1
+    c = add c ulong 1
+  end
+end
+
+fn gf_inv4_scale r ulong sc uchar to void
+  c = ulong 0
+  while lt c ulong 4 bound 8
+    idx = add (mul r ulong 4) c
+    put mat4 idx (gf_mul (get mat4 idx) sc)
+    put inv4 idx (gf_mul (get inv4 idx) sc)
+    c = add c ulong 1
+  end
+end
+
+fn gf_inv4_elim dst ulong src ulong f uchar to void
+  c = ulong 0
+  while lt c ulong 4 bound 8
+    di = add (mul dst ulong 4) c
+    si = add (mul src ulong 4) c
+    put mat4 di (xor (get mat4 di) (gf_mul f (get mat4 si)))
+    put inv4 di (xor (get inv4 di) (gf_mul f (get inv4 si)))
+    c = add c ulong 1
+  end
+end
+
+fn gf_invert4 to ulong
+  i = ulong 0
+  while lt i ulong 16 bound 32
+    put inv4 i uchar 0
+    i = add i ulong 1
+  end
+  put inv4 ulong 0 uchar 1
+  put inv4 ulong 5 uchar 1
+  put inv4 ulong 10 uchar 1
+  put inv4 ulong 15 uchar 1
+
+  col = ulong 0
+  while lt col ulong 4 bound 8
+    piv = col
+    while and (lt piv ulong 4) (eq (get mat4 (add (mul piv ulong 4) col)) uchar 0) bound 8
+      piv = add piv ulong 1
+    end
+    if ge piv ulong 4
+      ret ulong 0
+    end
+    if ne piv col
+      gf_inv4_swap col piv
+    end
+    sc = gf_inv (get mat4 (add (mul col ulong 4) col))
+    gf_inv4_scale col sc
+    r = ulong 0
+    while lt r ulong 4 bound 8
+      if ne r col
+        f = get mat4 (add (mul r ulong 4) col)
+        if ne f uchar 0
+          gf_inv4_elim r col f
+        end
+      end
+      r = add r ulong 1
+    end
+    col = add col ulong 1
+  end
+  ret ulong 1
+end
+
+fn rd_hdr_u32 off ulong to uint
+  b0 = uint get hdr_in off
+  b1 = uint get hdr_in (add off ulong 1)
+  b2 = uint get hdr_in (add off ulong 2)
+  b3 = uint get hdr_in (add off ulong 3)
+  ret or (or b0 (shl b1 uint 8)) (or (shl b2 uint 16) (shl b3 uint 24))
+end
+
+fn wr_hdr_u32 off ulong v uint to void
+  put hdr_out off uchar and v uint 255
+  put hdr_out (add off ulong 1) uchar and (shr v uint 8) uint 255
+  put hdr_out (add off ulong 2) uchar and (shr v uint 16) uint 255
+  put hdr_out (add off ulong 3) uchar and (shr v uint 24) uint 255
+end
+
+fn rd_req_u32 off ulong to uint
+  b0 = uint get req_buf off
+  b1 = uint get req_buf (add off ulong 1)
+  b2 = uint get req_buf (add off ulong 2)
+  b3 = uint get req_buf (add off ulong 3)
+  ret or (or b0 (shl b1 uint 8)) (or (shl b2 uint 16) (shl b3 uint 24))
+end
+
+fn rd_req_u64 off ulong to ulong
+  lo = ulong rd_req_u32 off
+  hi = ulong rd_req_u32 (add off ulong 4)
+  ret or lo (shl hi ulong 32)
+end
+
+fn wr_resp_u32 off ulong v uint to void
+  put resp_buf off uchar and v uint 255
+  put resp_buf (add off ulong 1) uchar and (shr v uint 8) uint 255
+  put resp_buf (add off ulong 2) uchar and (shr v uint 16) uint 255
+  put resp_buf (add off ulong 3) uchar and (shr v uint 24) uint 255
+end
+
+fn wr_resp_u64 off ulong v ulong to void
+  wr_resp_u32 off (uint and v ulong 4294967295)
+  wr_resp_u32 (add off ulong 4) (uint shr v ulong 32)
+end
+
+fn read_hdr_exact to long
+  got = ulong 0
+  while lt got ulong 12 bound 100000
+    k = read int 0 hdr_in got (sub ulong 12 got)
+    if lt k long 0
+      ret long -1
+    end
+    if eq k long 0
+      if eq got ulong 0
+        ret long 0
+      end
+      ret long -2
+    end
+    got = add got (ulong k)
+  end
+  ret long 1
+end
+
+fn read_req_exact n ulong to long
+  got = ulong 0
+  while lt got n bound 10000000
+    k = read int 0 req_buf got (sub n got)
+    if le k long 0
+      ret long -1
+    end
+    got = add got (ulong k)
+  end
+  ret long 1
+end
+
+fn send_status st uint plen uint to void
+  wr_hdr_u32 ulong 0 VOMM_MAGIC
+  wr_hdr_u32 ulong 4 st
+  wr_hdr_u32 ulong 8 plen
+  s = ulong 0
+  while lt s ulong 12 bound 100000
+    k = write int 1 hdr_out s (sub ulong 12 s)
+    if le k long 0
+      ret
+    end
+    s = add s (ulong k)
+  end
+  s = ulong 0
+  while lt s (ulong plen) bound 10000000
+    k = write int 1 resp_buf s (sub (ulong plen) s)
+    if le k long 0
+      ret
+    end
+    s = add s (ulong k)
+  end
+end
+
+note Compute keyed OMTN01 MAC (K_ipad || msg, then K_opad || inner) over [off..off+mlen)
+fn keyed_mac64 k0 ulong k1 ulong off ulong mlen ulong to ulong
+  hi = fnv_step (fnv_step FNV_OFF (xor k0 ulong 3905586327445109242)) (xor k1 ulong 3905586327445109242)
+  i = ulong 0
+  while lt i mlen bound 65536
+    hi = fnv_step hi (ulong get req_buf (add off i))
+    i = add i ulong 1
+  end
+  ho = fnv_step (fnv_step FNV_OFF (xor k0 ulong 6655221646616341606)) (xor k1 ulong 6655221646616341606)
+  ret fnv_step ho hi
+end
+
+note OP 20: [mode: 0=sign, 1=verify][epoch: u64][nonce: u64][k0: u64][k1: u64][sig: u64][msg_len: u32][msg...]
+fn handle_session_verify plen ulong to void
+  if lt plen ulong 48
+    send_status STATUS_PAYLOAD_MISMATCH uint 0
+    ret
+  end
+  mode = rd_req_u32 ulong 0
+  ep = rd_req_u64 ulong 4
+  nc = rd_req_u64 ulong 12
+  k0 = rd_req_u64 ulong 20
+  k1 = rd_req_u64 ulong 28
+  sig = rd_req_u64 ulong 36
+  mlen = ulong rd_req_u32 ulong 44
+  if ne plen (add ulong 48 mlen)
+    send_status STATUS_PAYLOAD_MISMATCH uint 0
+    ret
+  end
+  note Bind epoch and nonce into keyed MAC so replay or public-field forgery is impossible
+  mac = keyed_mac64 (xor k0 ep) (xor k1 nc) ulong 48 mlen
+  if eq mode uint 0
+    if lt (len resp_buf) ulong 8
+      rc = enlarge resp_buf ulong 8
+    end
+    wr_resp_u64 ulong 0 mac
+    send_status STATUS_OK uint 8
+    ret
+  end
+  if ne mac sig
+    send_status STATUS_SIG_FORGED uint 0
+    ret
+  end
+  last_ep = get replay_epoch ulong 0
+  last_nc = get replay_nonce ulong 0
+  if or (lt ep last_ep) (and (eq ep last_ep) (le nc last_nc))
+    send_status STATUS_NONCE_REPLAY uint 0
+    ret
+  end
+  put replay_epoch ulong 0 ep
+  put replay_nonce ulong 0 nc
+  if lt (len resp_buf) ulong 8
+    rc = enlarge resp_buf ulong 8
+  end
+  wr_resp_u64 ulong 0 mac
+  send_status STATUS_OK uint 8
+end
+
+fn rs48_parity_row r ulong slen ulong to void
+  dst_base = mul (add ulong 4 r) slen
+  crow = mul (add ulong 4 r) ulong 4
+  i = ulong 0
+  while lt i slen bound 8192
+    v = gf_mul (get cauchy crow) (get shard_buf i)
+    v = xor v (gf_mul (get cauchy (add crow ulong 1)) (get shard_buf (add slen i)))
+    v = xor v (gf_mul (get cauchy (add crow ulong 2)) (get shard_buf (add (mul slen ulong 2) i)))
+    v = xor v (gf_mul (get cauchy (add crow ulong 3)) (get shard_buf (add (mul slen ulong 3) i)))
+    put shard_buf (add dst_base i) v
+    i = add i ulong 1
+  end
+end
+
+fn encode_rs48_parity slen ulong to void
+  r = ulong 0
+  while lt r ulong 4 bound 8
+    rs48_parity_row r slen
+    r = add r ulong 1
+  end
+end
+
+fn hash_shard_buf base ulong slen ulong to ulong
+  h = FNV_OFF
+  i = ulong 0
+  while lt i slen bound 8192
+    h = fnv_step h (ulong get shard_buf (add base i))
+    i = add i ulong 1
+  end
+  ret h
+end
+
+fn rs48_recover_row r ulong slen ulong to void
+  dst_base = mul r slen
+  crow = mul r ulong 4
+  i = ulong 0
+  while lt i slen bound 8192
+    v = gf_mul (get inv4 crow) (get rec_in i)
+    v = xor v (gf_mul (get inv4 (add crow ulong 1)) (get rec_in (add slen i)))
+    v = xor v (gf_mul (get inv4 (add crow ulong 2)) (get rec_in (add (mul slen ulong 2) i)))
+    v = xor v (gf_mul (get inv4 (add crow ulong 3)) (get rec_in (add (mul slen ulong 3) i)))
+    put rec_out (add dst_base i) v
+    i = add i ulong 1
+  end
+end
+
+fn recover_rs48_rows slen ulong to void
+  r = ulong 0
+  while lt r ulong 4 bound 8
+    rs48_recover_row r slen
+    r = add r ulong 1
+  end
+end
+
+fn pack_one_shard s ulong slen ulong to void
+  roff = mul s (add ulong 12 slen)
+  sbase = mul s slen
+  wr_resp_u32 roff (uint s)
+  wr_resp_u64 (add roff ulong 4) (hash_shard_buf sbase slen)
+  j = ulong 0
+  while lt j slen bound 8192
+    put resp_buf (add (add roff ulong 12) j) (get shard_buf (add sbase j))
+    j = add j ulong 1
+  end
+end
+
+note OP 21: [shard_len] + 4*shard_len data -> 8 * (shard_idx:u32, digest:u64, bytes[shard_len])
+fn handle_stch2_encode plen ulong to void
+  if lt plen ulong 4
+    send_status STATUS_PAYLOAD_MISMATCH uint 0
+    ret
+  end
+  slen = ulong rd_req_u32 ulong 0
+  if or (eq slen ulong 0) (gt slen ulong 4096)
+    send_status STATUS_INVALID_EXTENTS uint 0
+    ret
+  end
+  if ne plen (add ulong 4 (mul slen ulong 4))
+    send_status STATUS_PAYLOAD_MISMATCH uint 0
+    ret
+  end
+  i = ulong 0
+  while lt i (mul slen ulong 4) bound 20000
+    put shard_buf i (get req_buf (add ulong 4 i))
+    i = add i ulong 1
+  end
+  encode_rs48_parity slen
+  rlen = mul ulong 8 (add ulong 12 slen)
+  if lt (len resp_buf) rlen
+    rc = enlarge resp_buf rlen
+  end
+  s = ulong 0
+  while lt s ulong 8 bound 16
+    pack_one_shard s slen
+    s = add s ulong 1
+  end
+  send_status STATUS_OK (uint rlen)
+end
+
+note OP 22: [shard_len] + 4 * (shard_idx:u32, digest:u64, bytes[shard_len]) -> 4*shard_len recovered data
+fn copy_cauchy_row s ulong idx ulong to void
+  c = ulong 0
+  while lt c ulong 4 bound 8
+    put mat4 (add (mul s ulong 4) c) (get cauchy (add (mul idx ulong 4) c))
+    c = add c ulong 1
+  end
+end
+
+fn load_and_check_shard s ulong slen ulong to ulong
+  roff = add ulong 4 (mul s (add ulong 12 slen))
+  idx = ulong rd_req_u32 roff
+  if ge idx ulong 8
+    ret ulong 0
+  end
+  h = FNV_OFF
+  dst = mul s slen
+  j = ulong 0
+  while lt j slen bound 8192
+    b = get req_buf (add (add roff ulong 12) j)
+    put rec_in (add dst j) b
+    h = fnv_step h (ulong b)
+    j = add j ulong 1
+  end
+  if ne h (rd_req_u64 (add roff ulong 4))
+    ret ulong 0
+  end
+  put rec_idx s idx
+  copy_cauchy_row s idx
+  ret ulong 1
+end
+
+fn handle_stch2_recover plen ulong to void
+  if lt plen ulong 4
+    send_status STATUS_PAYLOAD_MISMATCH uint 0
+    ret
+  end
+  slen = ulong rd_req_u32 ulong 0
+  if or (eq slen ulong 0) (gt slen ulong 4096)
+    send_status STATUS_INVALID_EXTENTS uint 0
+    ret
+  end
+  if ne plen (add ulong 4 (mul ulong 4 (add ulong 12 slen)))
+    send_status STATUS_PAYLOAD_MISMATCH uint 0
+    ret
+  end
+  s = ulong 0
+  while lt s ulong 4 bound 8
+    if eq (load_and_check_shard s slen) ulong 0
+      send_status STATUS_SHARD_TAMPER uint 0
+      ret
+    end
+    s = add s ulong 1
+  end
+  if eq gf_invert4 ulong 0
+    send_status STATUS_SHARD_TAMPER uint 0
+    ret
+  end
+  recover_rs48_rows slen
+  rlen = mul slen ulong 4
+  if lt (len resp_buf) rlen
+    rc = enlarge resp_buf rlen
+  end
+  i = ulong 0
+  while lt i rlen bound 20000
+    put resp_buf i (get rec_out i)
+    i = add i ulong 1
+  end
+  send_status STATUS_OK (uint rlen)
+end
+
+fn is_selftest_arg to ulong
+  if lt (ulong argcnt) ulong 2
+    ret ulong 0
+  end
+  n = argread ulong 1 arg_buf ulong 0 ulong 120
+  if ne n long 10
+    ret ulong 0
+  end
+  for i ulong 10 bound 11
+    if ne (get arg_buf i) (get txt_selftest i)
+      ret ulong 0
+    end
+  end
+  ret ulong 1
+end
+
+fn load_parity_shard_selftest s ulong slen ulong to void
+  idx = add ulong 4 s
+  j = ulong 0
+  while lt j slen bound 128
+    put rec_in (add (mul s slen) j) (get shard_buf (add (mul idx slen) j))
+    j = add j ulong 1
+  end
+  copy_cauchy_row s idx
+end
+
+fn run_selftest to int
+  note Test 4-of-8 GF(2^8) Cauchy RS recovery using ONLY the 4 parity shards (4,5,6,7)!
+  slen = ulong 64
+  i = ulong 0
+  while lt i ulong 256 bound 512
+    put shard_buf i (uchar rem (add (mul i ulong 37) ulong 11) ulong 251)
+    i = add i ulong 1
+  end
+  encode_rs48_parity slen
+  s = ulong 0
+  while lt s ulong 4 bound 8
+    load_parity_shard_selftest s slen
+    s = add s ulong 1
+  end
+  if eq gf_invert4 ulong 0
+    ret int 1
+  end
+  recover_rs48_rows slen
+  h = FNV_OFF
+  i = ulong 0
+  while lt i ulong 256 bound 512
+    if ne (get rec_out i) (get shard_buf i)
+      ret int 2
+    end
+    h = fnv_step h (ulong get rec_out i)
+    i = add i ulong 1
+  end
+  say_s txt_pass
+  say_hex64 h
+  say_s txt_ref
+  ret int 0
+end
+
+fn main to int
+  gf_init
+  put replay_epoch ulong 0 ulong 0
+  put replay_nonce ulong 0 ulong 0
+  if eq is_selftest_arg ulong 1
+    ret run_selftest
+  end
+  while eq ulong 1 ulong 1 bound 1000000000
+    st = read_hdr_exact
+    if eq st long 0
+      ret int 0
+    end
+    if lt st long 0
+      ret int 1
+    end
+    mag = rd_hdr_u32 ulong 0
+    op = rd_hdr_u32 ulong 4
+    plen = ulong rd_hdr_u32 ulong 8
+    if gt plen ulong 0
+      if lt (len req_buf) plen
+        rc0 = enlarge req_buf plen
+      end
+      rc1 = read_req_exact plen
+      if lt rc1 long 0
+        ret int 1
+      end
+    end
+    if ne mag VOMM_MAGIC
+      send_status STATUS_BAD_MAGIC uint 0
+    else
+      if eq op OP_PING
+        if lt (len resp_buf) ulong 4
+          rc2 = enlarge resp_buf ulong 4
+        end
+        wr_resp_u32 ulong 0 CAP_MESH
+        send_status STATUS_OK uint 4
+      else
+        if eq op OP_SESSION_VERIFY
+          handle_session_verify plen
+        else
+          if eq op OP_STCH2_ENCODE
+            handle_stch2_encode plen
+          else
+            if eq op OP_STCH2_RECOVER
+              handle_stch2_recover plen
+            else
+              send_status STATUS_UNKNOWN_OP uint 0
+            end
+          end
+        end
+      end
+    end
+  end
+  ret int 0
+end

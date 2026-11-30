@@ -136,7 +136,9 @@ pub fn check_watt_cbf(
         req[4..8].copy_from_slice(&g.to_le_bytes());
         let (status, body) = worker.round_trip(WIRE_MAGIC_VOMW, &hdr, &req)?;
         if status == STATUS_WATT_EXCEEDED {
-            return Err(err_spec("WattCBF >= 80,000 mW thermal overrun refused (status=81)"));
+            return Err(err_spec(
+                "WattCBF >= 80,000 mW thermal overrun refused (status=81)",
+            ));
         }
         if status != STATUS_OK || body.len() != 4 {
             return Err(err_spec("Omega WattCBF worker failed"));

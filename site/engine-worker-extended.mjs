@@ -11,6 +11,10 @@ import {
   fnv64Hex,
   recoverStitchShards2of3,
 } from "./omega-scene-core.mjs";
+import {
+  createOmegaWorkerAbi,
+  verifyStudioUiLayout,
+} from "./omega-studio-gates.mjs";
 
 const encoder = new TextEncoder();
 
@@ -59,14 +63,28 @@ export async function handleExtendedWorkerMessage(msg, ctx) {
     setLastWorkloadScaling,
     postMessage,
   } = ctx;
+  const omegaAbi = createOmegaWorkerAbi({ scene, domainPacks: DOMAIN_PACKS, callOmegaApi, fnv64Hex });
 
   if (msg.kind === "stream-uorc") {
+    if (msg.customStream !== undefined && msg.customStream !== null) {
+      const streamBytes = msg.customStream instanceof Uint8Array
+        ? msg.customStream
+        : (msg.customStream instanceof ArrayBuffer
+          ? new Uint8Array(msg.customStream)
+          : (Array.isArray(msg.customStream) ? Uint8Array.from(msg.customStream) : null));
+      if (!streamBytes || streamBytes.byteLength === 0 || !scene.restoreSnapshotBytes(streamBytes)) {
+        postMessage({
+          kind: "uorc-streamed",
+          id: msg.id,
+          ok: false,
+          error: "Invalid or corrupt UORC snapshot stream",
+        });
+        return true;
+      }
+    }
     const targetRank = Math.max(0, Math.min(4, msg.targetRank | 0)) >>> 0;
     scene.lodRank = targetRank;
-    if (msg.customStream instanceof Uint8Array && msg.customStream.byteLength > 0) {
-      scene.restoreSnapshotBytes(msg.customStream);
-    }
-    scene.rebuildStatic();
+    if (scene.stageMode !== "glb") scene.rebuildStatic();
     const lod = msg.lod || getCurrentLod();
     setCurrentLod(lod);
     const cam = scene.solveCamera();
@@ -109,6 +127,10 @@ export async function handleExtendedWorkerMessage(msg, ctx) {
       return true;
     }
     const promptStr = String(msg.prompt || "").trim();
+    if (!promptStr) {
+      postMessage({ kind: "prompt-routed", id: msg.id, ok: false, error: "Empty prompt refused" });
+      return true;
+    }
     const promptKey = promptStr.toLowerCase();
     const cached = slmKappaCache.get(promptKey);
     if (cached) {
@@ -116,20 +138,26 @@ export async function handleExtendedWorkerMessage(msg, ctx) {
       postMessage({ ...cached, id: msg.id, elidedHit: true, slmKappaHits: hits });
       return true;
     }
-    // Live Pure-OM OLLMCK03 4-worker parallel inference + MTP-4 intent router
-    const [routed] = await Promise.all([
-      callOmegaApi("route-prompt", { prompt: promptStr || "T-002 " }),
-      callOmegaApi("mtp4", {}),
-    ]);
+    // Live Pure-OM OLLMCK03 4-worker parallel inference + MTP-4 intent router (fail-closed, never cache failures)
+    const routed = await callOmegaApi("route-prompt", { prompt: promptStr });
+    if (!routed || routed.ok !== true || typeof routed.slug !== "string" || !routed.slug) {
+      postMessage({
+        kind: "prompt-routed",
+        id: msg.id,
+        ok: false,
+        error: "Pure-OM prompt router unavailable",
+      });
+      return true;
+    }
     const reply = {
       kind: "prompt-routed",
       ok: true,
-      slug: routed?.slug || "focus-landmark",
-      scoreMilli: routed?.scoreMilli ?? 964,
-      rawLogit: routed?.rawLogit ?? 4820,
-      summary: routed?.summary || "Routed via Pure-OM OLLMCK03 4-worker Looped-Core + MTP-4.",
-      ollmck03Workers: routed?.ollmck03_workers ?? 4,
-      droids: routed?.droids || [],
+      slug: routed.slug,
+      scoreMilli: Number(routed.scoreMilli) || 0,
+      rawLogit: Number(routed.rawLogit) || 0,
+      summary: String(routed.summary || ""),
+      ollmck03Workers: Number(routed.ollmck03_workers) || 0,
+      droids: Array.isArray(routed.droids) ? routed.droids : [],
     };
     if (slmKappaCache.size >= 64) slmKappaCache.clear();
     slmKappaCache.set(promptKey, reply);
@@ -200,12 +228,15 @@ export async function handleExtendedWorkerMessage(msg, ctx) {
   }
 
   if (msg.kind === "verify-ui") {
+    const vw = msg.width === undefined ? 1280 : Number(msg.width);
+    const vh = msg.height === undefined ? 900 : Number(msg.height);
+    const res = verifyStudioUiLayout(vw, vh);
     postMessage({
       kind: "ui-verified",
       id: msg.id,
-      ok: true,
-      widgetCount: 14,
-      report: `Pure-OM-2 Studio UI layout verified (${msg.width || 1280}x${msg.height || 900})`,
+      ok: res.ok,
+      widgetCount: res.widgetCount,
+      report: res.report,
     });
     return true;
   }
@@ -221,17 +252,7 @@ export async function handleExtendedWorkerMessage(msg, ctx) {
   }
 
   if (msg.kind === "load-domain-pack") {
-    const domainIdx = Math.max(0, Math.min(DOMAIN_PACKS.length - 1, msg.domainIdx | 0));
-    const pack = DOMAIN_PACKS[domainIdx];
-    scene.clearImportedGlb();
-    scene.domainIdx = domainIdx;
-    scene.stageMode = "domain";
-    scene.seed = BigInt(pack.seed);
-    scene.player = { x: 0.0, y: scene.terrainHeight(0, 6.0) + 1.55, z: 6.0, vy: 0.0, vx: 0.0, vz: 0.0, speed: 0.0, facingYaw: Math.PI, airborne: false };
-    scene.anchor = [...pack.anchor];
-    scene.anchorActive = true;
-    scene.camMode = 1;
-    scene.pose = { yaw: 480, pitch: 290, distMm: Math.round(pack.dist * 1000), aspectMilli: scene.pose.aspectMilli };
+    const { domainIdx, pack } = omegaAbi.verdant_wasm_load_domain_pack(msg.domainIdx);
     if (msg.lod) setCurrentLod({ ...msg.lod, sky: pack.sky, fog: pack.fog });
     scene.rebuildStatic();
     scene.rebuildDynamic(msg.simClockSec || 0);
@@ -246,7 +267,7 @@ export async function handleExtendedWorkerMessage(msg, ctx) {
       tris: stats.tris,
       walkablePolys: 128,
       camera: cam,
-      observer: scene.getObserverSnapshot(),
+      observer: omegaAbi.verdant_wasm_observer_status_aux(),
     });
     return true;
   }
@@ -317,11 +338,7 @@ export async function handleExtendedWorkerMessage(msg, ctx) {
 
   if (msg.kind === "set-npc-directive") {
     const pack = DOMAIN_PACKS[scene.domainIdx] || DOMAIN_PACKS[0];
-    const npcIdx = Math.max(0, Math.min(pack.npcs.length - 1, msg.npcIdx | 0));
-    const labels = ["Patrol perimeter", "Inspect beacon", "Escort explorer", "Hold station"];
-    const dIdx = Math.max(0, msg.directiveIdx | 0) % labels.length;
-    pack.npcs[npcIdx].directiveIdx = dIdx;
-    pack.npcs[npcIdx].directive = labels[dIdx];
+    const dir = omegaAbi.verdant_wasm_set_npc_directive(msg.npcIdx, msg.directiveIdx);
     scene.rebuildDynamic(msg.simClockSec || 0);
     const cam = scene.solveCamera();
     const stats = drawScene(cam.eye, cam.lookTarget, getCurrentLod(), msg.simClockSec || 0, false);
@@ -329,11 +346,7 @@ export async function handleExtendedWorkerMessage(msg, ctx) {
       kind: "npc-directive-updated",
       id: msg.id,
       ok: true,
-      npcIdx,
-      directiveIdx: dIdx,
-      characterId: pack.npcs[npcIdx].id,
-      directiveLabel: labels[dIdx],
-      waypointCount: 4,
+      ...dir,
       tris: stats.tris,
     });
     return true;
@@ -344,41 +357,42 @@ export async function handleExtendedWorkerMessage(msg, ctx) {
       postMessage({ kind: "npc-dialogue-reply", id: msg.id, ok: false, organDenied: "wasm-core" });
       return true;
     }
+    if (scene.organModes[7] === 2) {
+      postMessage({ kind: "npc-dialogue-reply", id: msg.id, ok: false, organDenied: "webcrypto-prism-id" });
+      return true;
+    }
     const utterance = String(msg.utterance || "").trim();
     if (!utterance) {
       postMessage({ kind: "npc-dialogue-reply", id: msg.id, ok: false });
       return true;
     }
     const pack = DOMAIN_PACKS[scene.domainIdx] || DOMAIN_PACKS[0];
-    const npc = pack.npcs[Math.max(0, Math.min(pack.npcs.length - 1, msg.npcIdx | 0))];
-    // Execute real 4-worker parallel OLLMCK03 Looped-Core sampling in Pure-OM backend!
+    const npcIdx = Math.max(0, Math.min(Math.max(0, pack.npcs.length - 1), msg.npcIdx | 0));
     const ollm = await callOmegaApi("ollmck03", { prompt: utterance });
-    const preview = ollm?.droids?.[0]?.preview || "Acknowledged via Pure-OM OLLMCK03.";
-    postMessage({
-      kind: "npc-dialogue-reply",
-      id: msg.id,
-      ok: true,
-      turn: {
-        characterId: npc.id,
-        characterName: npc.name,
-        utterance,
-        reply: `${npc.name} (${ollm?.workers || 4}x OLLMCK03): ${preview}`,
-        mutatedDirectiveIndex: -1,
-        elapsedUs: ollm?.elapsed_us || 0,
-      },
-    });
+    const turn = omegaAbi.verdant_wasm_dialogue_turn_io(npcIdx, utterance, ollm);
+    if (!turn) {
+      postMessage({ kind: "npc-dialogue-reply", id: msg.id, ok: false, error: "Pure-OM OLLMCK03 dialogue unavailable" });
+      return true;
+    }
+    if (turn.mutatedDirectiveIndex !== null && pack.npcs[npcIdx]) {
+      pack.npcs[npcIdx].directiveIdx = turn.mutatedDirectiveIndex;
+      scene.rebuildDynamic(msg.simClockSec || 0);
+      const cam = scene.solveCamera();
+      drawScene(cam.eye, cam.lookTarget, getCurrentLod(), msg.simClockSec || 0, false);
+    }
+    postMessage({ kind: "npc-dialogue-reply", id: msg.id, ok: true, turn });
     return true;
   }
 
   if (msg.kind === "observer-status" || msg.kind === "cognitive-resolution") {
-    const obs = scene.getObserverSnapshot();
+    const obs = omegaAbi.verdant_wasm_observer_status_aux();
     postMessage({ kind: msg.kind, id: msg.id, ok: true, observer: obs, cognition: obs });
     return true;
   }
 
   if (msg.kind === "observe-comm") {
-    const wire = `${msg.sender || "urn:omega:engine"}|${msg.recipient || "urn:omega:studio"}|${msg.message || ""}`;
-    postMessage({ kind: "comm-observed", id: msg.id, ok: true, kappaHex: fnv64Hex(encoder.encode(wire)) });
+    const kappaHex = omegaAbi.verdant_wasm_observe_comm_io(msg.sender, msg.recipient, msg.message);
+    postMessage({ kind: "comm-observed", id: msg.id, ok: true, kappaHex });
     return true;
   }
 
@@ -605,8 +619,7 @@ export async function handleExtendedWorkerMessage(msg, ctx) {
       const vram = await callOmegaApi("vram", msg.request || {});
       result = { ok: Boolean(vram?.ok), drsScalePermille: 1000, casSharpnessPermille: 350, elapsedUs: vram?.elapsed_us || 0 };
     } else {
-      const mesh = await callOmegaApi("mesh", msg.request || {});
-      result = { ok: Boolean(mesh?.ok), backend: "pure-om-2", attestation: (mesh?.stdout || "").slice(0, 160) };
+      result = await omegaAbi.verdant_wasm_authority_exec_io(msg.request);
     }
     postMessage({ kind: `${msg.kind}-done`, id: msg.id, ok: Boolean(result.ok), result });
     return true;

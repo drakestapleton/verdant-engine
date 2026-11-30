@@ -1,7 +1,7 @@
-//! Live parallel `OLLMCK03` Looped-Core model execution (`ollm-macos`) and 8-worker sharded
-//! textured `4x4` PBR atlas + 64-triangle meshlet culling parity tests (`VE-83`, `VE-84`).
+//! Live parallel `OLLMCK03` Looped-Core model execution (`ollm`) and 8-worker sharded
+//! textured `4x4` PBR atlas + 64-triangle meshlet culling parity tests.
 
-use std::path::PathBuf;
+mod support;
 
 use verdant_omega::{
     cull_meshlets_parallel, render_uhd_atlas_parallel, verify_ollmck03_checkpoint, AtlasTriangle,
@@ -10,10 +10,7 @@ use verdant_omega::{
 
 #[test]
 fn ollmck03_looped_core_parallel_batch_and_magic_refusals() {
-    let ollm_bin = PathBuf::from("/Users/drakestapleton/.local/opt/omega-helix/bin/ollm-macos");
-    if !ollm_bin.exists() {
-        return;
-    }
+    let ollm_bin = support::resolve_ollm_bin();
     let tmp_dir = std::env::temp_dir().join(format!("verdant_ollmck03_{}", std::process::id()));
     std::fs::create_dir_all(&tmp_dir).expect("create temp dir");
     let ckpt = tmp_dir.join("verdant_looped.ck");
@@ -48,11 +45,7 @@ fn ollmck03_looped_core_parallel_batch_and_magic_refusals() {
 
 #[test]
 fn parallel_8_worker_uhd_atlas_pbr_matches_1_worker_bit_exact_and_culls_meshlets() {
-    let uhd_bin =
-        PathBuf::from("/Users/drakestapleton/workspace/omega-verdant/om/bin/verdant-uhd-pbr-macos");
-    if !uhd_bin.exists() {
-        return;
-    }
+    let uhd_bin = support::resolve_worker_bin("verdant-uhd-pbr", "verdant_uhd_pbr");
     let tris = vec![
         AtlasTriangle {
             p0: [12, 10, 240],

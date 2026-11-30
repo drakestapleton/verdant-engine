@@ -1,6 +1,8 @@
 //! Live multi-worker (`W=1` vs `W=8`) parity, MTP-4 multi-token acceptance, chunk-parallel
 //! Gated-DeltaNet, and R5/R6 refusal tests for `verdant-omega`.
 
+mod support;
+
 use std::path::PathBuf;
 
 use verdant_omega::{
@@ -9,13 +11,8 @@ use verdant_omega::{
 };
 use verdant_tensor::TensorComputeError;
 
-fn llm_worker_path() -> Option<PathBuf> {
-    let p = PathBuf::from("/Users/drakestapleton/workspace/omega-verdant/om/bin/verdant-llm-worker-macos");
-    if p.exists() {
-        Some(p)
-    } else {
-        None
-    }
+fn llm_worker_path() -> PathBuf {
+    support::resolve_worker_bin("verdant-llm-worker", "verdant_llm_worker")
 }
 
 fn synth_weights(vocab: usize, dim: usize) -> Vec<i32> {
@@ -93,9 +90,7 @@ fn omc_lock_refuses_unlocked_compiler_r6() {
 
 #[test]
 fn parallel_8_worker_mtp4_matches_1_worker_bit_exact_and_refuses_k1_and_tamper() {
-    let Some(worker_bin) = llm_worker_path() else {
-        return;
-    };
+    let worker_bin = llm_worker_path();
     let weights = synth_weights(16, 32);
     // 8 shards x 8 droids = 64 concurrent world droids x K=4 MTP-4 tokens = 256 parallel rows
     let shards: Vec<Mtp4DroidBatchRequest> = (0..8)
@@ -148,16 +143,18 @@ fn parallel_8_worker_mtp4_matches_1_worker_bit_exact_and_refuses_k1_and_tamper()
 
 #[test]
 fn chunk_parallel_deltanet_bit_exact_parity_and_c1_refusal() {
-    let Some(worker_bin) = llm_worker_path() else {
-        return;
-    };
+    let worker_bin = llm_worker_path();
     let pool = OmegaWorkerPool::spawn(&worker_bin, 4).expect("spawn W=4 pool");
     let c = 16usize;
     let d = 32usize;
     let dec_q = 28672_i32; // 7/8 in Q15
     let bet_q = 4096_i32; // 1/8 in Q15
-    let keys: Vec<i32> = (0..(c * d)).map(|i| ((i * 13 % 257) as i32) - 128).collect();
-    let vals: Vec<i32> = (0..(c * d)).map(|i| ((i * 29 % 513) as i32) - 256).collect();
+    let keys: Vec<i32> = (0..(c * d))
+        .map(|i| ((i * 13 % 257) as i32) - 128)
+        .collect();
+    let vals: Vec<i32> = (0..(c * d))
+        .map(|i| ((i * 29 % 513) as i32) - 256)
+        .collect();
 
     // Exact Rust reference
     let mut ref_state = vec![0_i64; d];

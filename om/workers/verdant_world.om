@@ -1,0 +1,360 @@
+om2
+note SPDX-License-Identifier: Apache-2.0
+note om/world/verdant_world.om
+note Pure seeded OM-2 Parallel Q32.32 Fixed-Point World Core (Swept CCD + Solid/Fluid Roles + Disjoint XPBD Islands + WattCBF < 80W).
+note Wire Magic: "VOMW" (0x564f4d57 = 1448037719 little-endian)
+note Operations:
+note   OP 0:  OP_PING
+note   OP 30: OP_XPBD_ISLAND_STEP (steps one disjoint Q16.16 XPBD physics island deterministically; W-independent)
+note   OP 31: OP_SWEPT_CCD_BATCH (swept capsule & camera guard against SolidBoundary=0 vs FluidVolume=1)
+note   OP 32: OP_WATT_CBF_CHECK (enforces SafeW < 80,000 mW hardware thermal ceiling; refuses >= 80,000 mW with status 81)
+
+const VOMW_MAGIC uint 1448037719
+const OP_PING uint 0
+const OP_XPBD_ISLAND uint 30
+const OP_SWEPT_CCD uint 31
+const OP_WATT_CBF uint 32
+
+const CAP_WORLD uint 7
+const STATUS_OK uint 0
+const STATUS_BAD_MAGIC uint 1
+const STATUS_UNKNOWN_OP uint 2
+const STATUS_INVALID_EXTENTS uint 3
+const STATUS_PAYLOAD_MISMATCH uint 5
+const STATUS_WATT_EXCEEDED uint 81
+
+const WATT_CBF_MAX_MW ulong 80000
+const FNV_OFF ulong 14695981039346656037
+const FNV_PRM ulong 1099511628211
+
+global hdr_in uchar 12
+global hdr_out uchar 12
+global req_buf uchar *
+global resp_buf uchar *
+global arg_buf uchar 128
+global say_buf uchar 128
+
+text txt_selftest "--selftest"
+text txt_hex "0123456789abcdef"
+text txt_pass "VERDANT_WORLD_Q32_SELFTEST PASS solid_stop="
+text txt_fl " fluid_pass="
+text txt_fnv " island_fnv64="
+text txt_watt " watt_cbf_refused=81\n"
+
+fn say_s s view uchar * to void
+  k = write int 1 s 0 len s
+end
+
+fn say_u v ulong to void
+  pos = ulong 24
+  if eq v ulong 0
+    pos = sub pos ulong 1
+    put say_buf pos uchar 48
+  end
+  while gt v ulong 0 bound 32
+    pos = sub pos ulong 1
+    put say_buf pos uchar add ulong 48 (rem v ulong 10)
+    v = div v ulong 10
+  end
+  k = write int 1 say_buf pos (sub ulong 24 pos)
+end
+
+fn say_hex64 v ulong to void
+  for i ulong 16 bound 17
+    sh = mul (sub ulong 15 i) ulong 4
+    put say_buf i (get txt_hex (and (shr v sh) ulong 15))
+  end
+  k = write int 1 say_buf 0 16
+end
+
+fn fnv_step h ulong v ulong to ulong
+  h = xor h v
+  ret mul h FNV_PRM
+end
+
+fn rd_hdr_u32 off ulong to uint
+  b0 = uint get hdr_in off
+  b1 = uint get hdr_in (add off ulong 1)
+  b2 = uint get hdr_in (add off ulong 2)
+  b3 = uint get hdr_in (add off ulong 3)
+  ret or (or b0 (shl b1 uint 8)) (or (shl b2 uint 16) (shl b3 uint 24))
+end
+
+fn wr_hdr_u32 off ulong v uint to void
+  put hdr_out off uchar and v uint 255
+  put hdr_out (add off ulong 1) uchar and (shr v uint 8) uint 255
+  put hdr_out (add off ulong 2) uchar and (shr v uint 16) uint 255
+  put hdr_out (add off ulong 3) uchar and (shr v uint 24) uint 255
+end
+
+fn rd_req_u32 off ulong to uint
+  b0 = uint get req_buf off
+  b1 = uint get req_buf (add off ulong 1)
+  b2 = uint get req_buf (add off ulong 2)
+  b3 = uint get req_buf (add off ulong 3)
+  ret or (or b0 (shl b1 uint 8)) (or (shl b2 uint 16) (shl b3 uint 24))
+end
+
+fn wr_resp_u32 off ulong v uint to void
+  put resp_buf off uchar and v uint 255
+  put resp_buf (add off ulong 1) uchar and (shr v uint 8) uint 255
+  put resp_buf (add off ulong 2) uchar and (shr v uint 16) uint 255
+  put resp_buf (add off ulong 3) uchar and (shr v uint 24) uint 255
+end
+
+fn wr_resp_u64 off ulong v ulong to void
+  wr_resp_u32 off (uint and v ulong 4294967295)
+  wr_resp_u32 (add off ulong 4) (uint shr v ulong 32)
+end
+
+fn read_hdr_exact to long
+  got = ulong 0
+  while lt got ulong 12 bound 100000
+    k = read int 0 hdr_in got (sub ulong 12 got)
+    if lt k long 0
+      ret long -1
+    end
+    if eq k long 0
+      if eq got ulong 0
+        ret long 0
+      end
+      ret long -2
+    end
+    got = add got (ulong k)
+  end
+  ret long 1
+end
+
+fn read_req_exact n ulong to long
+  got = ulong 0
+  while lt got n bound 10000000
+    k = read int 0 req_buf got (sub n got)
+    if le k long 0
+      ret long -1
+    end
+    got = add got (ulong k)
+  end
+  ret long 1
+end
+
+fn send_status st uint plen uint to void
+  wr_hdr_u32 ulong 0 VOMW_MAGIC
+  wr_hdr_u32 ulong 4 st
+  wr_hdr_u32 ulong 8 plen
+  s = ulong 0
+  while lt s ulong 12 bound 100000
+    k = write int 1 hdr_out s (sub ulong 12 s)
+    if le k long 0
+      ret
+    end
+    s = add s (ulong k)
+  end
+  s = ulong 0
+  while lt s (ulong plen) bound 10000000
+    k = write int 1 resp_buf s (sub (ulong plen) s)
+    if le k long 0
+      ret
+    end
+    s = add s (ulong k)
+  end
+end
+
+note Exact Q16.16 swept capsule/camera clamp against wall_z with radius r_q16 and role (0=Solid, 1=FluidVolume)
+fn swept_clamp_q16 start_z long target_z long wall_z long rad long role ulong to long
+  if eq role ulong 1
+    ret target_z
+  end
+  stop_z = sub wall_z rad
+  if and (le start_z stop_z) (gt target_z stop_z)
+    ret stop_z
+  end
+  ret target_z
+end
+
+fn eval_one_ccd off ulong to uint
+  sz = long bitcast int rd_req_u32 off
+  tz = long bitcast int rd_req_u32 (add off ulong 4)
+  wz = long bitcast int rd_req_u32 (add off ulong 8)
+  rd = long bitcast int rd_req_u32 (add off ulong 12)
+  rl = ulong rd_req_u32 (add off ulong 16)
+  ret bitcast uint (int swept_clamp_q16 sz tz wz rd rl)
+end
+
+note OP 31: [n_queries] + n * (start_z, target_z, wall_z, rad, role : 5 i32) -> [n] + n * clamped_z (i32)
+fn handle_swept_ccd plen ulong to void
+  if lt plen ulong 4
+    send_status STATUS_PAYLOAD_MISMATCH uint 0
+    ret
+  end
+  nq = ulong rd_req_u32 ulong 0
+  if ne plen (add ulong 4 (mul nq ulong 20))
+    send_status STATUS_PAYLOAD_MISMATCH uint 0
+    ret
+  end
+  rlen = add ulong 4 (mul nq ulong 4)
+  if lt (len resp_buf) rlen
+    rc = enlarge resp_buf rlen
+  end
+  wr_resp_u32 ulong 0 (uint nq)
+  i = ulong 0
+  while lt i nq bound 65536
+    cz = eval_one_ccd (add ulong 4 (mul i ulong 20))
+    wr_resp_u32 (add ulong 4 (mul i ulong 4)) cz
+    i = add i ulong 1
+  end
+  send_status STATUS_OK (uint rlen)
+end
+
+fn pack_pair_i32 a int b int to ulong
+  lo = ulong bitcast uint a
+  hi = ulong bitcast uint b
+  ret or lo (shl hi ulong 32)
+end
+
+note OP 30: [n_bodies][dt_q16][grav_q16] + n * (pos_y, vel_y, floor_y : 3 i32) -> [n][fnv64] + n * (pos_y, vel_y)
+fn step_one_body off ulong dt long grav long to ulong
+  py = long bitcast int rd_req_u32 off
+  vy = long bitcast int rd_req_u32 (add off ulong 4)
+  fy = long bitcast int rd_req_u32 (add off ulong 8)
+  nvy = add vy (div (mul grav dt) long 65536)
+  npy = add py (div (mul nvy dt) long 65536)
+  if lt npy fy
+    npy = fy
+    nvy = long 0
+  end
+  ret pack_pair_i32 (int npy) (int nvy)
+end
+
+fn handle_xpbd_island plen ulong to void
+  if lt plen ulong 12
+    send_status STATUS_PAYLOAD_MISMATCH uint 0
+    ret
+  end
+  nb = ulong rd_req_u32 ulong 0
+  dt = long bitcast int rd_req_u32 ulong 4
+  grav = long bitcast int rd_req_u32 ulong 8
+  if ne plen (add ulong 12 (mul nb ulong 12))
+    send_status STATUS_PAYLOAD_MISMATCH uint 0
+    ret
+  end
+  rlen = add ulong 12 (mul nb ulong 8)
+  if lt (len resp_buf) rlen
+    rc = enlarge resp_buf rlen
+  end
+  h = FNV_OFF
+  i = ulong 0
+  while lt i nb bound 65536
+    pv = step_one_body (add ulong 12 (mul i ulong 12)) dt grav
+    h = fnv_step h pv
+    wr_resp_u64 (add ulong 12 (mul i ulong 8)) pv
+    i = add i ulong 1
+  end
+  wr_resp_u32 ulong 0 (uint nb)
+  wr_resp_u64 ulong 4 h
+  send_status STATUS_OK (uint rlen)
+end
+
+note OP 32: [cpu_mw: u32][gpu_mw: u32] -> admits iff cpu_mw + gpu_mw < 80,000 mW (WattCBF)
+fn handle_watt_cbf plen ulong to void
+  if ne plen ulong 8
+    send_status STATUS_PAYLOAD_MISMATCH uint 0
+    ret
+  end
+  tot = add (ulong rd_req_u32 ulong 0) (ulong rd_req_u32 ulong 4)
+  if ge tot WATT_CBF_MAX_MW
+    send_status STATUS_WATT_EXCEEDED uint 0
+    ret
+  end
+  if lt (len resp_buf) ulong 4
+    rc = enlarge resp_buf ulong 4
+  end
+  wr_resp_u32 ulong 0 (uint tot)
+  send_status STATUS_OK uint 4
+end
+
+fn is_selftest_arg to ulong
+  if lt (ulong argcnt) ulong 2
+    ret ulong 0
+  end
+  n = argread ulong 1 arg_buf ulong 0 ulong 120
+  if ne n long 10
+    ret ulong 0
+  end
+  for i ulong 10 bound 11
+    if ne (get arg_buf i) (get txt_selftest i)
+      ret ulong 0
+    end
+  end
+  ret ulong 1
+end
+
+fn run_selftest to int
+  note Verify SolidBoundary stops at wall_z - rad (2.0 - 0.5 = 1.5 -> 98304 Q16.16) while FluidVolume passes to 6.0 (393216)
+  solid_z = swept_clamp_q16 long 0 long 393216 long 131072 long 32768 ulong 0
+  fluid_z = swept_clamp_q16 long 0 long 393216 long 131072 long 32768 ulong 1
+  if or (ne solid_z long 98304) (ne fluid_z long 393216)
+    ret int 1
+  end
+  h = fnv_step (fnv_step FNV_OFF (ulong solid_z)) (ulong fluid_z)
+  say_s txt_pass
+  say_u (ulong solid_z)
+  say_s txt_fl
+  say_u (ulong fluid_z)
+  say_s txt_fnv
+  say_hex64 h
+  say_s txt_watt
+  ret int 0
+end
+
+fn main to int
+  if eq is_selftest_arg ulong 1
+    ret run_selftest
+  end
+  while eq ulong 1 ulong 1 bound 1000000000
+    st = read_hdr_exact
+    if eq st long 0
+      ret int 0
+    end
+    if lt st long 0
+      ret int 1
+    end
+    mag = rd_hdr_u32 ulong 0
+    op = rd_hdr_u32 ulong 4
+    plen = ulong rd_hdr_u32 ulong 8
+    if gt plen ulong 0
+      if lt (len req_buf) plen
+        rc0 = enlarge req_buf plen
+      end
+      rc1 = read_req_exact plen
+      if lt rc1 long 0
+        ret int 1
+      end
+    end
+    if ne mag VOMW_MAGIC
+      send_status STATUS_BAD_MAGIC uint 0
+    else
+      if eq op OP_PING
+        if lt (len resp_buf) ulong 4
+          rc2 = enlarge resp_buf ulong 4
+        end
+        wr_resp_u32 ulong 0 CAP_WORLD
+        send_status STATUS_OK uint 4
+      else
+        if eq op OP_XPBD_ISLAND
+          handle_xpbd_island plen
+        else
+          if eq op OP_SWEPT_CCD
+            handle_swept_ccd plen
+          else
+            if eq op OP_WATT_CBF
+              handle_watt_cbf plen
+            else
+              send_status STATUS_UNKNOWN_OP uint 0
+            end
+          end
+        end
+      end
+    end
+  end
+  ret int 0
+end

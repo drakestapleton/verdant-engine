@@ -1,8 +1,10 @@
-//! Live multi-worker (`W=1` vs `W=8`) integration tests for `VE-85` (keyed session auth +
-//! `STCH2 4-of-8` Reed-Solomon), `VE-86` (`Q32.32` swept CCD + disjoint XPBD islands + `WattCBF`),
-//! and `VE-87` (parallel `OMEGA-MEMO` counterfactual forking + Futamura zero-data-RAM cartridges).
+//! Live multi-worker (`W=1` vs `W=8`) integration tests for keyed session auth +
+//! `STCH2 4-of-8` Reed-Solomon, `Q32.32` swept CCD + disjoint XPBD islands + `WattCBF`,
+//! and parallel `OMEGA-MEMO` counterfactual forking + Futamura zero-data-RAM cartridges.
 
-use std::path::PathBuf;
+mod support;
+
+use std::path::Path;
 
 use verdant_omega::{
     check_watt_cbf, emit_zero_ram_cartridge_om, encode_stch2_rs48,
@@ -11,12 +13,18 @@ use verdant_omega::{
 };
 
 #[test]
-fn mesh_stch2_4of8_rs_recovery_and_auth_replay_refusals_ve_85() {
-    let mesh_bin =
-        PathBuf::from("/Users/drakestapleton/workspace/omega-verdant/om/bin/verdant-mesh-macos");
-    if !mesh_bin.exists() {
-        return;
-    }
+fn missing_configured_worker_prerequisite_is_refused() {
+    let err = support::resolve_from_explicit_dir(
+        Path::new("/nonexistent/verdant-omega-worker-dir"),
+        "verdant-mesh",
+    )
+    .expect_err("missing configured worker prerequisite must fail closed");
+    assert!(err.contains("verdant-mesh"));
+}
+
+#[test]
+fn mesh_stch2_4of8_rs_recovery_and_auth_replay_refusals() {
+    let mesh_bin = support::resolve_worker_bin("verdant-mesh", "verdant_mesh");
     let pool = OmegaWorkerPool::spawn(&mesh_bin, 1).expect("spawn mesh worker");
 
     // 1. Keyed session sign + verify + forgery refusal + replay refusal
@@ -51,12 +59,8 @@ fn mesh_stch2_4of8_rs_recovery_and_auth_replay_refusals_ve_85() {
 }
 
 #[test]
-fn world_q32_parallel_8_worker_ccd_xpbd_islands_and_watt_cbf_ve_86() {
-    let world_bin =
-        PathBuf::from("/Users/drakestapleton/workspace/omega-verdant/om/bin/verdant-world-macos");
-    if !world_bin.exists() {
-        return;
-    }
+fn world_q32_parallel_8_worker_ccd_xpbd_islands_and_watt_cbf() {
+    let world_bin = support::resolve_worker_bin("verdant-world", "verdant_world");
     let pool_1 = OmegaWorkerPool::spawn(&world_bin, 1).expect("W=1 world pool");
     let pool_8 = OmegaWorkerPool::spawn(&world_bin, 8).expect("W=8 world pool");
 
@@ -89,18 +93,16 @@ fn world_q32_parallel_8_worker_ccd_xpbd_islands_and_watt_cbf_ve_86() {
     assert_eq!(x1, x8);
 
     // 3. WattCBF < 80,000 mW safety gate
-    assert_eq!(check_watt_cbf(&pool_8, 35_000, 38_000).expect("73W ok"), 73_000);
+    assert_eq!(
+        check_watt_cbf(&pool_8, 35_000, 38_000).expect("73W ok"),
+        73_000
+    );
     assert!(check_watt_cbf(&pool_8, 45_000, 45_000).is_err());
 }
 
 #[test]
-fn cartridge_parallel_8_worker_memo_fork_and_zero_ram_pe_ve_87() {
-    let cart_bin = PathBuf::from(
-        "/Users/drakestapleton/workspace/omega-verdant/om/bin/verdant-cartridge-macos",
-    );
-    if !cart_bin.exists() {
-        return;
-    }
+fn cartridge_parallel_8_worker_memo_fork_and_zero_ram_pe() {
+    let cart_bin = support::resolve_worker_bin("verdant-cartridge", "verdant_cartridge");
     let pool_1 = OmegaWorkerPool::spawn(&cart_bin, 1).expect("W=1 cartridge pool");
     let pool_8 = OmegaWorkerPool::spawn(&cart_bin, 8).expect("W=8 cartridge pool");
 
@@ -109,10 +111,15 @@ fn cartridge_parallel_8_worker_memo_fork_and_zero_ram_pe_ve_87() {
     let o1 = eval_counterfactual_branches_parallel(&pool_1, &branches).expect("W=1 fork");
     let o8 = eval_counterfactual_branches_parallel(&pool_8, &branches).expect("W=8 fork");
     assert_eq!(o1, o8);
-    assert!(o8.iter().all(|b| b.memo_hits == 63 && b.total_entities == 64));
+    assert!(o8
+        .iter()
+        .all(|b| b.memo_hits == 63 && b.total_entities == 64));
 
     // Futamura zero-data-RAM OM-2 cartridge emission (0 globals)
     let src = emit_zero_ram_cartridge_om(&pool_8, 42, 64, 12, 100).expect("emit zero-RAM OM-2");
     assert!(src.starts_with("om2\n"));
-    assert!(!src.contains("global "), "zero-data-RAM cartridge must have 0 globals");
+    assert!(
+        !src.contains("global "),
+        "zero-data-RAM cartridge must have 0 globals"
+    );
 }

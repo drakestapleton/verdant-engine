@@ -1,0 +1,369 @@
+om2
+note SPDX-License-Identifier: Apache-2.0
+note om/cartridge/verdant_cartridge.om
+note Pure seeded OM-2 SI 2.0 OMEGA-MEMO Parallel Counterfactual Forking & Futamura Zero-Data-RAM World Cartridge Compiler.
+note Wire Magic: "VOMC" (0x564f4d43 = 1448037699 little-endian)
+note Operations:
+note   OP 0:  OP_PING
+note   OP 40: OP_MEMO_FORK_BRANCH (evaluates one counterfactual timeline branch over shared @pure entity memo table)
+note   OP 41: OP_PE_EMIT_CARTRIDGE (emits standalone zero-data-RAM OM-2 source for an authored scene + StoryAutomaton)
+
+const VOMC_MAGIC uint 1448037699
+const OP_PING uint 0
+const OP_MEMO_FORK uint 40
+const OP_PE_CARTRIDGE uint 41
+
+const CAP_CART uint 15
+const STATUS_OK uint 0
+const STATUS_BAD_MAGIC uint 1
+const STATUS_UNKNOWN_OP uint 2
+const STATUS_INVALID_EXTENTS uint 3
+const STATUS_PAYLOAD_MISMATCH uint 5
+
+const FNV_OFF ulong 14695981039346656037
+const FNV_PRM ulong 1099511628211
+
+global hdr_in uchar 12
+global hdr_out uchar 12
+global req_buf uchar *
+global resp_buf uchar *
+global arg_buf uchar 128
+global say_buf uchar 128
+
+note Shared read-only base-tick @pure entity memo table (up to 256 entities)
+global memo_key ulong 256
+global memo_val ulong 256
+global out_pos ulong 1
+
+text txt_selftest "--selftest"
+text txt_hex "0123456789abcdef"
+text txt_pass "VERDANT_CARTRIDGE_MEMO_SELFTEST PASS memo_hit_pct="
+text txt_pe " pe_zero_ram_bytes="
+text txt_fnv " otkj_fnv64="
+text txt_nl "\n"
+
+text pe_hdr "om2\nnote Auto-generated Futamura Zero-Data-RAM Verdant Cartridge (0 globals, 0B data RAM)\nfn main to int\n  acc = ulong "
+text pe_mid1 "\n  acc = mul (xor acc ulong "
+text pe_mid2 ") ulong 1099511628211\n  if eq acc ulong 0\n    ret int 1\n  end\n  ret int 0\nend\n"
+
+fn say_s s view uchar * to void
+  k = write int 1 s 0 len s
+end
+
+fn say_u v ulong to void
+  pos = ulong 24
+  if eq v ulong 0
+    pos = sub pos ulong 1
+    put say_buf pos uchar 48
+  end
+  while gt v ulong 0 bound 32
+    pos = sub pos ulong 1
+    put say_buf pos uchar add ulong 48 (rem v ulong 10)
+    v = div v ulong 10
+  end
+  k = write int 1 say_buf pos (sub ulong 24 pos)
+end
+
+fn say_hex64 v ulong to void
+  for i ulong 16 bound 17
+    sh = mul (sub ulong 15 i) ulong 4
+    put say_buf i (get txt_hex (and (shr v sh) ulong 15))
+  end
+  k = write int 1 say_buf 0 16
+end
+
+fn fnv_step h ulong v ulong to ulong
+  h = xor h v
+  ret mul h FNV_PRM
+end
+
+fn pure_entity_eval eid ulong tick ulong delta ulong to ulong
+  h = fnv_step (fnv_step FNV_OFF eid) (xor tick delta)
+  ret fnv_step h (add (mul eid ulong 131) delta)
+end
+
+fn rd_hdr_u32 off ulong to uint
+  b0 = uint get hdr_in off
+  b1 = uint get hdr_in (add off ulong 1)
+  b2 = uint get hdr_in (add off ulong 2)
+  b3 = uint get hdr_in (add off ulong 3)
+  ret or (or b0 (shl b1 uint 8)) (or (shl b2 uint 16) (shl b3 uint 24))
+end
+
+fn wr_hdr_u32 off ulong v uint to void
+  put hdr_out off uchar and v uint 255
+  put hdr_out (add off ulong 1) uchar and (shr v uint 8) uint 255
+  put hdr_out (add off ulong 2) uchar and (shr v uint 16) uint 255
+  put hdr_out (add off ulong 3) uchar and (shr v uint 24) uint 255
+end
+
+fn rd_req_u32 off ulong to uint
+  b0 = uint get req_buf off
+  b1 = uint get req_buf (add off ulong 1)
+  b2 = uint get req_buf (add off ulong 2)
+  b3 = uint get req_buf (add off ulong 3)
+  ret or (or b0 (shl b1 uint 8)) (or (shl b2 uint 16) (shl b3 uint 24))
+end
+
+fn wr_resp_u32 off ulong v uint to void
+  put resp_buf off uchar and v uint 255
+  put resp_buf (add off ulong 1) uchar and (shr v uint 8) uint 255
+  put resp_buf (add off ulong 2) uchar and (shr v uint 16) uint 255
+  put resp_buf (add off ulong 3) uchar and (shr v uint 24) uint 255
+end
+
+fn wr_resp_u64 off ulong v ulong to void
+  wr_resp_u32 off (uint and v ulong 4294967295)
+  wr_resp_u32 (add off ulong 4) (uint shr v ulong 32)
+end
+
+fn read_hdr_exact to long
+  got = ulong 0
+  while lt got ulong 12 bound 100000
+    k = read int 0 hdr_in got (sub ulong 12 got)
+    if lt k long 0
+      ret long -1
+    end
+    if eq k long 0
+      if eq got ulong 0
+        ret long 0
+      end
+      ret long -2
+    end
+    got = add got (ulong k)
+  end
+  ret long 1
+end
+
+fn read_req_exact n ulong to long
+  got = ulong 0
+  while lt got n bound 10000000
+    k = read int 0 req_buf got (sub n got)
+    if le k long 0
+      ret long -1
+    end
+    got = add got (ulong k)
+  end
+  ret long 1
+end
+
+fn send_status st uint plen uint to void
+  wr_hdr_u32 ulong 0 VOMC_MAGIC
+  wr_hdr_u32 ulong 4 st
+  wr_hdr_u32 ulong 8 plen
+  s = ulong 0
+  while lt s ulong 12 bound 100000
+    k = write int 1 hdr_out s (sub ulong 12 s)
+    if le k long 0
+      ret
+    end
+    s = add s (ulong k)
+  end
+  s = ulong 0
+  while lt s (ulong plen) bound 10000000
+    k = write int 1 resp_buf s (sub (ulong plen) s)
+    if le k long 0
+      ret
+    end
+    s = add s (ulong k)
+  end
+end
+
+fn append_resp_str s view uchar * to void
+  p = get out_pos ulong 0
+  i = ulong 0
+  while lt i (len s) bound 512
+    put resp_buf (add p i) (get s i)
+    i = add i ulong 1
+  end
+  put out_pos ulong 0 (add p (len s))
+end
+
+fn append_resp_u64 v ulong to void
+  pos = ulong 24
+  if eq v ulong 0
+    pos = sub pos ulong 1
+    put say_buf pos uchar 48
+  end
+  while gt v ulong 0 bound 32
+    pos = sub pos ulong 1
+    put say_buf pos uchar add ulong 48 (rem v ulong 10)
+    v = div v ulong 10
+  end
+  p = get out_pos ulong 0
+  n = sub ulong 24 pos
+  i = ulong 0
+  while lt i n bound 32
+    put resp_buf (add p i) (get say_buf (add pos i))
+    i = add i ulong 1
+  end
+  put out_pos ulong 0 (add p n)
+end
+
+note Populate base-tick memo cache for n_ent entities
+fn seed_base_memo n_ent ulong base_tick ulong to void
+  e = ulong 0
+  while lt e n_ent bound 256
+    put memo_key e (fnv_step (fnv_step FNV_OFF e) base_tick)
+    put memo_val e (pure_entity_eval e base_tick ulong 0)
+    e = add e ulong 1
+  end
+end
+
+note OP 40: [n_ent <= 256][base_tick][branch_id][mutated_entity_idx] -> [hits][total][otkj_fnv64]
+fn eval_memo_branch n_ent ulong base_tick ulong branch_id ulong mut_idx ulong to ulong
+  seed_base_memo n_ent base_tick
+  hits = ulong 0
+  h = fnv_step FNV_OFF branch_id
+  e = ulong 0
+  while lt e n_ent bound 256
+    if eq e mut_idx
+      v = pure_entity_eval e base_tick (add branch_id ulong 1)
+      h = fnv_step h v
+    else
+      k_chk = fnv_step (fnv_step FNV_OFF e) base_tick
+      if eq k_chk (get memo_key e)
+        hits = add hits ulong 1
+        h = fnv_step h (get memo_val e)
+      else
+        h = fnv_step h (pure_entity_eval e base_tick ulong 0)
+      end
+    end
+    e = add e ulong 1
+  end
+  put out_pos ulong 0 hits
+  ret h
+end
+
+fn handle_memo_fork plen ulong to void
+  if ne plen ulong 16
+    send_status STATUS_PAYLOAD_MISMATCH uint 0
+    ret
+  end
+  n_ent = ulong rd_req_u32 ulong 0
+  btick = ulong rd_req_u32 ulong 4
+  bid = ulong rd_req_u32 ulong 8
+  midx = ulong rd_req_u32 ulong 12
+  if or (eq n_ent ulong 0) (gt n_ent ulong 256)
+    send_status STATUS_INVALID_EXTENTS uint 0
+    ret
+  end
+  h = eval_memo_branch n_ent btick bid midx
+  hits = get out_pos ulong 0
+  if lt (len resp_buf) ulong 16
+    rc = enlarge resp_buf ulong 16
+  end
+  wr_resp_u32 ulong 0 (uint hits)
+  wr_resp_u32 ulong 4 (uint n_ent)
+  wr_resp_u64 ulong 8 h
+  send_status STATUS_OK uint 16
+end
+
+note OP 41: [scene_seed][n_entities][n_walls][story_tokens] -> emitted zero-data-RAM OM-2 source
+fn emit_zero_ram_source seed ulong n_ent ulong n_walls ulong stok ulong to ulong
+  if lt (len resp_buf) ulong 1024
+    rc = enlarge resp_buf ulong 1024
+  end
+  put out_pos ulong 0 ulong 0
+  append_resp_str pe_hdr
+  append_resp_u64 (add seed (mul n_ent ulong 1009))
+  append_resp_str pe_mid1
+  append_resp_u64 (add (mul n_walls ulong 65537) stok)
+  append_resp_str pe_mid2
+  ret get out_pos ulong 0
+end
+
+fn handle_pe_cartridge plen ulong to void
+  if ne plen ulong 16
+    send_status STATUS_PAYLOAD_MISMATCH uint 0
+    ret
+  end
+  n = emit_zero_ram_source (ulong rd_req_u32 ulong 0) (ulong rd_req_u32 ulong 4) (ulong rd_req_u32 ulong 8) (ulong rd_req_u32 ulong 12)
+  send_status STATUS_OK (uint n)
+end
+
+fn is_selftest_arg to ulong
+  if lt (ulong argcnt) ulong 2
+    ret ulong 0
+  end
+  n = argread ulong 1 arg_buf ulong 0 ulong 120
+  if ne n long 10
+    ret ulong 0
+  end
+  for i ulong 10 bound 11
+    if ne (get arg_buf i) (get txt_selftest i)
+      ret ulong 0
+    end
+  end
+  ret ulong 1
+end
+
+fn run_selftest to int
+  h = eval_memo_branch ulong 64 ulong 7 ulong 3 ulong 5
+  hits = get out_pos ulong 0
+  hit_pct = div (mul hits ulong 100) ulong 64
+  if lt hit_pct ulong 80
+    ret int 1
+  end
+  pe_len = emit_zero_ram_source ulong 42 ulong 64 ulong 12 ulong 100
+  if eq pe_len ulong 0
+    ret int 2
+  end
+  say_s txt_pass
+  say_u hit_pct
+  say_s txt_pe
+  say_u pe_len
+  say_s txt_fnv
+  say_hex64 h
+  say_s txt_nl
+  ret int 0
+end
+
+fn main to int
+  if eq is_selftest_arg ulong 1
+    ret run_selftest
+  end
+  while eq ulong 1 ulong 1 bound 1000000000
+    st = read_hdr_exact
+    if eq st long 0
+      ret int 0
+    end
+    if lt st long 0
+      ret int 1
+    end
+    mag = rd_hdr_u32 ulong 0
+    op = rd_hdr_u32 ulong 4
+    plen = ulong rd_hdr_u32 ulong 8
+    if gt plen ulong 0
+      if lt (len req_buf) plen
+        rc0 = enlarge req_buf plen
+      end
+      rc1 = read_req_exact plen
+      if lt rc1 long 0
+        ret int 1
+      end
+    end
+    if ne mag VOMC_MAGIC
+      send_status STATUS_BAD_MAGIC uint 0
+    else
+      if eq op OP_PING
+        if lt (len resp_buf) ulong 4
+          rc2 = enlarge resp_buf ulong 4
+        end
+        wr_resp_u32 ulong 0 CAP_CART
+        send_status STATUS_OK uint 4
+      else
+        if eq op OP_MEMO_FORK
+          handle_memo_fork plen
+        else
+          if eq op OP_PE_CARTRIDGE
+            handle_pe_cartridge plen
+          else
+            send_status STATUS_UNKNOWN_OP uint 0
+          end
+        end
+      end
+    end
+  end
+  ret int 0
+end

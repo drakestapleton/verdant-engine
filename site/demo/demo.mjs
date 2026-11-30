@@ -69,8 +69,6 @@ const $ = (id) => document.getElementById(id);
 const canvas = $("demo-canvas");
 
 let wasm = null;
-let wasmCompiledModule = null;
-let uorcAuditWorker = null;
 let uorcStreamBytes = null;
 let renderer = null;
 let renderMode = "webgl2";
@@ -539,52 +537,7 @@ function runLiveUorcWireProbeSync() {
   };
 }
 
-function dispatchOffThreadUorcExclusiveAudit() {
-  if (!wasmCompiledModule || typeof Worker === "undefined" || typeof Blob === "undefined") {
-    return null;
-  }
-  if (uorcAuditWorker) {
-    uorcAuditWorker.terminate();
-    uorcAuditWorker = null;
-  }
-  const workerSrc = `
-    self.onmessage = async ({ data }) => {
-      try {
-        const t0 = performance.now();
-        const instance = await WebAssembly.instantiate(data.mod, {});
-        const ex = instance.exports;
-        ex.verdant_wasm_init(BigInt(data.seed));
-        ex.verdant_wasm_uorc_exclusive_audit_aux();
-        const len = ex.verdant_wasm_aux_len() >>> 0;
-        const ptr = ex.verdant_wasm_aux_ptr() >>> 0;
-        const aux = len && ptr ? new TextDecoder().decode(new Uint8Array(ex.memory.buffer, ptr, len)) : "";
-        self.postMessage({ ok: true, elapsed: performance.now() - t0, aux });
-      } catch (err) {
-        self.postMessage({ ok: false, error: err?.message || String(err) });
-      }
-    };
-  `;
-  const blobUrl = URL.createObjectURL(new Blob([workerSrc], { type: "text/javascript" }));
-  const worker = new Worker(blobUrl);
-  uorcAuditWorker = worker;
-  return new Promise((resolve) => {
-    worker.onmessage = ({ data }) => {
-      URL.revokeObjectURL(blobUrl);
-      if (uorcAuditWorker === worker) uorcAuditWorker = null;
-      worker.terminate();
-      resolve(data?.ok && data.aux ? { elapsed: data.elapsed, m: parsePipeKv(data.aux) } : null);
-    };
-    worker.onerror = () => {
-      URL.revokeObjectURL(blobUrl);
-      if (uorcAuditWorker === worker) uorcAuditWorker = null;
-      worker.terminate();
-      resolve(null);
-    };
-    worker.postMessage({ mod: wasmCompiledModule, seed: PRISM_DEFAULT_WORLD_SEED });
-  });
-}
-
-async function runUorcAudit({ awaitHolo = true, runFullNcm = false } = {}) {
+async function runUorcAudit({ awaitHolo = true } = {}) {
   if (!wasm) return;
   await wasm.refreshOmegaAudits?.("cartridge");
   const t0 = performance.now();
@@ -599,17 +552,6 @@ async function runUorcAudit({ awaitHolo = true, runFullNcm = false } = {}) {
   lastUorcRun = probe;
   const initialVerdict = holoCache.get("scene:uorc-exclusive") || "verifying in worker…";
   $("log-bench-uorc").textContent = formatUorcLog(probe.elapsed, probe.m, initialVerdict);
-  if (runFullNcm) {
-    const ncmPromise = dispatchOffThreadUorcExclusiveAudit();
-    if (ncmPromise) {
-      ncmPromise.then((res) => {
-        if (!res) return;
-        lastUorcRun = res;
-        const verdict = holoCache.get("scene:uorc-exclusive") || "verifying in worker…";
-        $("log-bench-uorc").textContent = formatUorcLog(res.elapsed, res.m, verdict);
-      });
-    }
-  }
   if (awaitHolo) {
     const v = await dispatchHolo("scene:uorc-exclusive");
     if (lastUorcRun) {
