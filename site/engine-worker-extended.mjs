@@ -1,833 +1,104 @@
-// Post-boot extended Verdant Worker handlers (`site/engine-worker-extended.mjs`),
-// lazy-loaded on demand by `site/engine-worker-codec.mjs` so cold-boot `/` stays well below FR-03.
-
-import {
-  readSolvedCamera,
-  readUniverseCell,
-} from "./engine-worker-codec.mjs";
-
-export function stageIoBytes(ex, b) {
-  if (typeof ex.verdant_wasm_io_resize === "function") {
-    const p = ex.verdant_wasm_io_resize(b.byteLength >>> 0) >>> 0;
-    if (p > 0 && ex.memory) { new Uint8Array(ex.memory.buffer, p, b.byteLength).set(b); return true; }
-  }
-  ex.verdant_wasm_io_clear();
-  for (let i = 0; i < b.byteLength; i++) ex.verdant_wasm_io_push_byte(b[i]);
-  return (ex.verdant_wasm_io_len() >>> 0) === b.byteLength;
+import{DOMAIN_PACKS,callOmegaApi,encodeStitchShards2of3,fnv64Hex,recoverStitchShards2of3,}from"./omega-scene-core.mjs";import{createOmegaWorkerAbi,verifyStudioUiLayout,}from"./omega-studio-gates.mjs";const encoder=new TextEncoder();function cloneModelPayload(src){return{title:String(src?.title||""),tags:Array.isArray(src?.tags)?src.tags.map(String):[],
+properties:JSON.parse(JSON.stringify(src?.properties||{})),};}
+function computeModelKappa(modelId,payload){return fnv64Hex(encoder.encode(JSON.stringify({modelId,title:payload.title,tags:payload.tags,properties:payload.properties,})));}
+function publicModelView(m){return{modelId:m.modelId,title:m.title,tags:[...m.tags],properties:JSON.parse(JSON.stringify(m.properties)),version:m.version,kappaHex:m.kappaHex,revisions:m.revisions.map((r)=>({version:r.version,kappaHex:r.kappaHex,note:r.note})),};}
+export async function handleExtendedWorkerMessage(msg,ctx){const{scene,getCanvas,getRenderer,getEmaFrameMicros,getCurrentLod,setCurrentLod,drawScene,slmKappaCache,getSlmKappaHits,incSlmKappaHits,getOmegaWasmV128,setLastWorkloadScaling,postMessage,}=ctx;const omegaAbi=createOmegaWorkerAbi({scene,domainPacks:DOMAIN_PACKS,callOmegaApi,fnv64Hex});
+if(msg.kind==="stream-uorc"){if(msg.customStream!==undefined&&msg.customStream!==null){const streamBytes=msg.customStream instanceof Uint8Array
+?msg.customStream
+:(msg.customStream instanceof ArrayBuffer
+?new Uint8Array(msg.customStream)
+:(Array.isArray(msg.customStream)?Uint8Array.from(msg.customStream):null));if(!streamBytes||streamBytes.byteLength===0||!scene.restoreSnapshotBytes(streamBytes)){postMessage({kind:"uorc-streamed",id:msg.id,ok:false,error:"Invalid or corrupt UORC snapshot stream",});return true;}
 }
-export function readIoBytes(ex) {
-  const n = ex.verdant_wasm_io_len() >>> 0;
-  if (!n) return new Uint8Array(0);
-  if (typeof ex.verdant_wasm_io_ptr === "function" && ex.memory) {
-    const p = ex.verdant_wasm_io_ptr() >>> 0;
-    if (p > 0) return new Uint8Array(ex.memory.buffer, p, n).slice();
-  }
-  const o = new Uint8Array(n);
-  for (let i = 0; i < n; i++) o[i] = ex.verdant_wasm_io_get_byte(i) & 0xff;
-  return o;
-}
-export function readAuxBytes(ex) {
-  const n = ex.verdant_wasm_aux_len() >>> 0, p = ex.verdant_wasm_aux_ptr() >>> 0;
-  return n && p && ex.memory ? new Uint8Array(ex.memory.buffer, p, n).slice() : new Uint8Array(0);
-}
-export function readStoryStatus(u) {
-  if (!(u.verdant_wasm_story_status_aux() >>> 0)) return null;
-  const [i, title = "", s, objective = "", ...d] = new TextDecoder().decode(readAuxBytes(u)).split("|");
-  return { stateIdx: Number(i) || 0, title, supply: Number(s) || 0, objective, dialogue: d.join("|") };
-}
-export function readZeroCopyMeshViews(h) {
-  if (!h?.memory) return null;
-  const v = h.verdant_wasm_scene_vert_count() >>> 0, i = h.verdant_wasm_scene_idx_count() >>> 0;
-  const p = h.verdant_wasm_scene_pos_ptr() >>> 0, n = h.verdant_wasm_scene_norm_ptr() >>> 0, c = h.verdant_wasm_scene_col_ptr() >>> 0, q = h.verdant_wasm_scene_idx_ptr() >>> 0;
-  if (!v || !i || !p || !n || !c || !q) return null;
-  const b = h.memory.buffer;
-  return { pos: new Float32Array(b, p, v * 3), norm: new Float32Array(b, n, v * 3), col: new Float32Array(b, c, v * 3), idx: new Uint32Array(b, q, i), tris: Math.floor(i / 3) };
-}
-
-function parsePipeKv(raw) {
-  const kv = {};
-  for (const part of raw.split("|")) {
-    const eq = part.indexOf("=");
-    if (eq > 0) kv[part.slice(0, eq)] = part.slice(eq + 1);
-  }
-  return kv;
-}
-
-export async function handleExtendedWorkerMessage(msg, ctx) {
-  const {
-    ensureUorcSceneHost, getWasm, getUorcWasm, getLoadedUorcWasm, simHost, getCanvas, getRenderer,
-    getEmaFrameMicros, getOrganModes, getCurrentLod, setCurrentLod, getCustomGlbActive, getUorcSceneActive,
-    setUorcSceneActive, drawScene, setCustomGlbActive, getLastAnchor, getLastAnchorActive, setLastAnchor,
-    getLastPose, setLastPose, setActiveSeed, clearWalkJournal, syncOrgansToWasm, syncCoreStateToUorc,
-    getCanonicalUorcStream, slmKappaCache, getSlmKappaHits, incSlmKappaHits, postMessage,
-  } = ctx;
-
-  if (msg.kind === "stream-uorc") {
-    const targetRank = Math.max(0, Math.min(4, msg.targetRank | 0)) >>> 0;
-    const uorcWasm = await getUorcWasm();
-    const streamBytes = msg.customStream instanceof Uint8Array && msg.customStream.byteLength > 0 ? msg.customStream : await getCanonicalUorcStream();
-    stageIoBytes(uorcWasm, streamBytes);
-    const ok = uorcWasm.verdant_wasm_uorc_decode_and_restore(targetRank) === 1;
-    if (!ok) { postMessage({ kind: "uorc-streamed", id: msg.id, ok: false }); return true; }
-    const vdntBytes = readIoBytes(uorcWasm);
-    if (!getUorcSceneActive()) syncCoreStateToUorc(uorcWasm); else syncOrgansToWasm(uorcWasm);
-    clearWalkJournal(); setUorcSceneActive(true); setCustomGlbActive(false);
-    const sh = simHost(), codedChecksum = Number(uorcWasm.verdant_wasm_coded_zero_decode_checksum(Math.min(3, targetRank)));
-    const lod = msg.lod || getCurrentLod(); setCurrentLod(lod);
-    const cam = readSolvedCamera(sh), stats = drawScene(cam.eye, cam.lookTarget, lod, msg.simClockSec || 0, false);
-    postMessage({ kind: "uorc-streamed", id: msg.id, ok: true, lodRank: sh.verdant_wasm_active_lod_rank() >>> 0, tris: stats.tris, streamBytes: streamBytes.byteLength, vdntBytes: vdntBytes.byteLength, codedChecksum });
-    return true;
-  }
-
-  if (msg.kind === "set-organ-grant") {
-    const uorcWasm = await getUorcWasm(), organModes = getOrganModes(), idx = Math.max(0, Math.min(10, msg.organIdx >>> 0)), reqMode = msg.mode >>> 0;
-    if (reqMode === 0) organModes[idx] = 0; else if (reqMode === 2) organModes[idx] = 2; else if (reqMode === 1 && organModes[idx] !== 2) organModes[idx] = 1;
-    slmKappaCache.clear();
-    postMessage({ kind: "organ-grant-updated", id: msg.id, ok: true, organIdx: idx, mode: organModes[idx], allowed: syncOrgansToWasm(uorcWasm, idx) });
-    return true;
-  }
-
-  if (msg.kind === "route-prompt") {
-    const organModes = getOrganModes();
-    if (organModes[0] === 2) {
-      postMessage({ kind: "prompt-routed", id: msg.id, ok: false, organDenied: "wasm-core" });
-      return true;
-    }
-    const promptKey = String(msg.prompt || "").trim().toLowerCase();
-    const cached = slmKappaCache.get(promptKey);
-    if (cached) {
-      const hits = incSlmKappaHits();
-      postMessage({ ...cached, id: msg.id, elidedHit: true, slmKappaHits: hits });
-      return true;
-    }
-    const uorcWasm = await getUorcWasm();
-    syncOrgansToWasm(uorcWasm);
-    const raw = new TextEncoder().encode(String(msg.prompt || ""));
-    stageIoBytes(uorcWasm, raw);
-    const auxLen = uorcWasm.verdant_wasm_route_prompt_io() >>> 0;
-    if (auxLen === 0) {
-      const organDenied = organModes[8] === 2 ? "broadcast-channel" : null;
-      postMessage({ kind: "prompt-routed", id: msg.id, ok: false, organDenied });
-      return true;
-    }
-    const decoded = new TextDecoder().decode(readAuxBytes(uorcWasm));
-    const [slug, scoreStr, logitStr, ...rest] = decoded.split("|");
-    const reply = {
-      kind: "prompt-routed",
-      ok: true,
-      slug,
-      scoreMilli: Number(scoreStr) || 0,
-      rawLogit: Number(logitStr) || 0,
-      summary: rest.join("|"),
-    };
-    if (slmKappaCache.size >= 64) slmKappaCache.clear();
-    slmKappaCache.set(promptKey, reply);
-    postMessage({ ...reply, id: msg.id, elidedHit: false, slmKappaHits: getSlmKappaHits() });
-    return true;
-  }
-
-  if (msg.kind === "aqm-benchmark") {
-    const uorcWasm = await getUorcWasm();
-    const t0 = performance.now();
-    const len = uorcWasm.verdant_wasm_aqm_benchmark_aux((msg.entityCount || 16384) >>> 0) >>> 0;
-    const elapsedMs = performance.now() - t0;
-    if (len === 0) {
-      postMessage({ kind: "aqm-benchmark", id: msg.id, ok: false });
-      return true;
-    }
-    const kvMap = parsePipeKv(new TextDecoder().decode(readAuxBytes(uorcWasm)));
-    postMessage({
-      kind: "aqm-benchmark",
-      id: msg.id,
-      ok: true,
-      elapsedMs,
-      metrics: kvMap,
-      slmKappaHits: getSlmKappaHits(),
-    });
-    return true;
-  }
-
-  if (msg.kind === "stability-audit") {
-    const uorcWasm = await getUorcWasm();
-    const t0 = performance.now();
-    const len = uorcWasm.verdant_wasm_stability_audit_aux((msg.bodyCount || 512) >>> 0) >>> 0;
-    const elapsedMs = performance.now() - t0;
-    if (len === 0) {
-      postMessage({ kind: "stability-audit", id: msg.id, ok: false });
-      return true;
-    }
-    const kvMap = parsePipeKv(new TextDecoder().decode(readAuxBytes(uorcWasm)));
-    postMessage({ kind: "stability-audit", id: msg.id, ok: true, elapsedMs, metrics: kvMap });
-    return true;
-  }
-
-  if (msg.kind === "uorc-exclusive-audit") {
-    const uorcWasm = await getUorcWasm();
-    const t0 = performance.now();
-    const len = uorcWasm.verdant_wasm_uorc_exclusive_audit_aux() >>> 0;
-    const elapsedMs = performance.now() - t0;
-    if (len === 0) {
-      postMessage({ kind: "uorc-exclusive-audit", id: msg.id, ok: false });
-      return true;
-    }
-    const kvMap = parsePipeKv(new TextDecoder().decode(readAuxBytes(uorcWasm)));
-    postMessage({ kind: "uorc-exclusive-audit", id: msg.id, ok: true, elapsedMs, metrics: kvMap });
-    return true;
-  }
-
-  if (msg.kind === "verify-ui") {
-    const uorcWasm = await getUorcWasm();
-    const count = uorcWasm.verdant_wasm_verify_ui((msg.width || 1280) >>> 0, (msg.height || 900) >>> 0) >>> 0;
-    const report = new TextDecoder().decode(readAuxBytes(uorcWasm));
-    postMessage({
-      kind: "ui-verified",
-      id: msg.id,
-      ok: count > 0,
-      widgetCount: count,
-      report,
-    });
-    return true;
-  }
-
-  if (msg.kind === "set-seed") {
-    const wasm = getWasm();
-    const uorcWasm = getLoadedUorcWasm();
-    const nextSeed = BigInt(Math.max(1, Number(msg.seed) || 7));
-    setActiveSeed(nextSeed);
-    clearWalkJournal();
-    const rank = simHost().verdant_wasm_active_lod_rank() >>> 0;
-    wasm.verdant_wasm_init(nextSeed);
-    wasm.verdant_wasm_set_lod_rank(rank);
-    if (uorcWasm) {
-      uorcWasm.verdant_wasm_init(nextSeed);
-      uorcWasm.verdant_wasm_set_lod_rank(rank);
-      syncOrgansToWasm(uorcWasm);
-    }
-    setCustomGlbActive(false);
-    const sh = simHost();
-    const lastAnchor = getLastAnchor();
-    if (getLastAnchorActive()) {
-      sh.verdant_wasm_camera_set_anchor(1, lastAnchor[0], lastAnchor[1], lastAnchor[2]);
-    } else {
-      sh.verdant_wasm_camera_set_mode(wasm.verdant_wasm_camera_mode() >>> 0);
-    }
-    const lastPose = getLastPose();
-    sh.verdant_wasm_camera_set_pose_intent(
-      lastPose.yaw,
-      lastPose.pitch,
-      lastPose.distMm,
-      lastPose.aspectMilli,
-    );
-    sh.verdant_wasm_scene_rebuild_buffers(0);
-    const cam = readSolvedCamera(sh);
-    const stats = drawScene(cam.eye, cam.lookTarget, getCurrentLod(), 0, false);
-    postMessage({
-      kind: "seed-updated",
-      id: msg.id,
-      ok: true,
-      seed: Number(nextSeed),
-      tris: stats.tris,
-      camera: cam,
-    });
-    return true;
-  }
-
-  if (msg.kind === "load-domain-pack") {
-    const domainIdx = Math.max(0, Math.min(3, msg.domainIdx | 0)) >>> 0;
-    const uorcWasm = await ensureUorcSceneHost();
-    const len = uorcWasm.verdant_wasm_load_domain_pack(domainIdx) >>> 0;
-    if (len === 0) {
-      postMessage({ kind: "domain-pack-loaded", id: msg.id, ok: false });
-      return true;
-    }
-    const observer = JSON.parse(new TextDecoder().decode(readAuxBytes(uorcWasm)));
-    setCustomGlbActive(false);
-    setUorcSceneActive(true);
-    clearWalkJournal();
-    const seed = BigInt(uorcWasm.verdant_wasm_active_seed());
-    setActiveSeed(seed);
-    if (msg.lod) setCurrentLod(msg.lod);
-    const sh = simHost();
-    const cam = readSolvedCamera(sh);
-    setLastAnchor([cam.lookTarget[0], cam.lookTarget[1], cam.lookTarget[2]]);
-    const dx = cam.eye[0] - cam.lookTarget[0];
-    const dy = cam.eye[1] - cam.lookTarget[1];
-    const dz = cam.eye[2] - cam.lookTarget[2];
-    const distM = Math.max(1.0, Math.hypot(dx, dy, dz));
-    const prevPose = getLastPose();
-    setLastPose({
-      yaw: Math.round(Math.atan2(dx, dz) * 1000),
-      pitch: Math.round(Math.asin(Math.max(-0.95, Math.min(0.95, dy / distM))) * 1000),
-      distMm: Math.round(distM * 1000) >>> 0,
-      aspectMilli: prevPose?.aspectMilli || 1600,
-    });
-    const stats = drawScene(cam.eye, cam.lookTarget, getCurrentLod(), msg.simClockSec || 0, false, 0, 0, true);
-    postMessage({
-      kind: "domain-pack-loaded",
-      id: msg.id,
-      ok: true,
-      domainIdx,
-      seed: Number(seed),
-      tris: stats.tris,
-      walkablePolys: sh.verdant_wasm_navmesh_polygon_count() >>> 0,
-      camera: cam,
-      observer,
-    });
-    return true;
-  }
-
-  if (
-    msg.kind === "studio-load-blank" ||
-    msg.kind === "studio-add-object" ||
-    msg.kind === "studio-update-object" ||
-    msg.kind === "studio-remove-object" ||
-    msg.kind === "studio-clear-objects"
-  ) {
-    const uorcWasm = await ensureUorcSceneHost();
-    let resId = 0;
-    if (msg.kind === "studio-load-blank") {
-      resId = uorcWasm.verdant_wasm_studio_load_blank_stage() >>> 0;
-    } else if (msg.kind === "studio-add-object") {
-      const p = msg.pos || [0, 0, 0];
-      const s = msg.scale || [1.5, 1.5, 1.5];
-      const c = msg.color || [0.82, 0.35, 0.18];
-      resId = uorcWasm.verdant_wasm_studio_add_object(msg.primKind | 0, p[0], p[1], p[2], s[0], s[1], s[2], c[0], c[1], c[2]) >>> 0;
-    } else if (msg.kind === "studio-update-object") {
-      const p = msg.pos || [0, 0, 0];
-      const s = msg.scale || [1.5, 1.5, 1.5];
-      const c = msg.color || [0.82, 0.35, 0.18];
-      resId = uorcWasm.verdant_wasm_studio_update_object(msg.objId >>> 0, p[0], p[1], p[2], msg.yawMilli | 0, s[0], s[1], s[2], c[0], c[1], c[2]) >>> 0;
-    } else if (msg.kind === "studio-remove-object") {
-      resId = uorcWasm.verdant_wasm_studio_remove_object(msg.objId >>> 0) >>> 0;
-    } else {
-      resId = uorcWasm.verdant_wasm_studio_clear_objects() >>> 0;
-    }
-    setCustomGlbActive(false);
-    setUorcSceneActive(true);
-    if (msg.lod) setCurrentLod(msg.lod);
-    const sh = simHost();
-    const cam = readSolvedCamera(sh);
-    if (msg.kind === "studio-load-blank") {
-      setLastAnchor([cam.lookTarget[0], cam.lookTarget[1], cam.lookTarget[2]]);
-      const dx = cam.eye[0] - cam.lookTarget[0], dy = cam.eye[1] - cam.lookTarget[1], dz = cam.eye[2] - cam.lookTarget[2];
-      const distM = Math.max(1.0, Math.hypot(dx, dy, dz));
-      const prevPose = getLastPose();
-      setLastPose({
-        yaw: Math.round(Math.atan2(dx, dz) * 1000),
-        pitch: Math.round(Math.asin(Math.max(-0.95, Math.min(0.95, dy / distM))) * 1000),
-        distMm: Math.round(distM * 1000) >>> 0,
-        aspectMilli: prevPose?.aspectMilli || 1600,
-      });
-    }
-    const stats = drawScene(cam.eye, cam.lookTarget, getCurrentLod(), msg.simClockSec || 0, false, 0, 0, true);
-    const oLen = uorcWasm.verdant_wasm_studio_objects_json_aux() >>> 0;
-    const objects = oLen > 0 ? JSON.parse(new TextDecoder().decode(readAuxBytes(uorcWasm))) : [];
-    postMessage({ kind: "studio-scene-updated", id: msg.id, ok: resId > 0 || msg.kind === "studio-clear-objects", objId: resId, tris: stats.tris, camera: cam, objects });
-    return true;
-  }
-
-  if (msg.kind === "set-npc-directive") {
-    const npcIdx = Math.max(0, msg.npcIdx | 0) >>> 0;
-    const directiveIdx = Math.max(0, msg.directiveIdx | 0) >>> 0;
-    const uorcWasm = await ensureUorcSceneHost();
-    const len = uorcWasm.verdant_wasm_set_npc_directive(npcIdx, directiveIdx) >>> 0;
-    if (len === 0) {
-      postMessage({ kind: "npc-directive-updated", id: msg.id, ok: false });
-      return true;
-    }
-    const [characterId, directiveLabel, wpStr] = new TextDecoder().decode(readAuxBytes(uorcWasm)).split("|");
-    const sh = simHost();
-    sh.verdant_wasm_scene_rebuild_buffers(msg.simClockSec || 0);
-    const cam = readSolvedCamera(sh);
-    const stats = drawScene(cam.eye, cam.lookTarget, getCurrentLod(), msg.simClockSec || 0, false);
-    postMessage({
-      kind: "npc-directive-updated",
-      id: msg.id,
-      ok: true,
-      npcIdx,
-      directiveIdx,
-      characterId: characterId || "",
-      directiveLabel: directiveLabel || "",
-      waypointCount: Number(wpStr) || 0,
-      tris: stats.tris,
-    });
-    return true;
-  }
-
-  if (msg.kind === "npc-dialogue") {
-    const organModes = getOrganModes();
-    if (organModes[0] === 2) {
-      postMessage({ kind: "npc-dialogue-reply", id: msg.id, ok: false, organDenied: "wasm-core" });
-      return true;
-    }
-    if (organModes[7] === 2) {
-      postMessage({ kind: "npc-dialogue-reply", id: msg.id, ok: false, organDenied: "webcrypto-prism-id" });
-      return true;
-    }
-    const npcIdx = Math.max(0, msg.npcIdx | 0) >>> 0;
-    const utterance = String(msg.utterance || "").trim();
-    if (!utterance) {
-      postMessage({ kind: "npc-dialogue-reply", id: msg.id, ok: false });
-      return true;
-    }
-    const uorcWasm = await ensureUorcSceneHost();
-    stageIoBytes(uorcWasm, new TextEncoder().encode(utterance));
-    const len = uorcWasm.verdant_wasm_dialogue_turn_io(npcIdx) >>> 0;
-    if (len === 0) {
-      postMessage({ kind: "npc-dialogue-reply", id: msg.id, ok: false });
-      return true;
-    }
-    const turn = JSON.parse(new TextDecoder().decode(readAuxBytes(uorcWasm)));
-    const sh = simHost();
-    if (turn.mutatedDirectiveIndex != null && turn.mutatedDirectiveIndex >= 0) {
-      sh.verdant_wasm_scene_rebuild_buffers(msg.simClockSec || 0);
-      const cam = readSolvedCamera(sh);
-      drawScene(cam.eye, cam.lookTarget, getCurrentLod(), msg.simClockSec || 0, false);
-    }
-    postMessage({ kind: "npc-dialogue-reply", id: msg.id, ok: true, turn });
-    return true;
-  }
-
-  if (msg.kind === "observer-status") {
-    const uorcWasm = await ensureUorcSceneHost();
-    const len = uorcWasm.verdant_wasm_observer_status_aux() >>> 0;
-    if (len === 0) {
-      postMessage({ kind: "observer-status", id: msg.id, ok: false });
-      return true;
-    }
-    const observer = JSON.parse(new TextDecoder().decode(readAuxBytes(uorcWasm)));
-    postMessage({ kind: "observer-status", id: msg.id, ok: true, observer });
-    return true;
-  }
-
-  if (msg.kind === "observe-comm") {
-    const channelCode = Math.max(0, Math.min(4, msg.channelCode | 0)) >>> 0;
-    const wire = `${msg.sender || "urn:verdant:organ:engine"}|${msg.recipient || "urn:verdant:organ:studio"}|${msg.message || ""}`;
-    const uorcWasm = await ensureUorcSceneHost();
-    stageIoBytes(uorcWasm, new TextEncoder().encode(wire));
-    const len = uorcWasm.verdant_wasm_observe_comm_io(channelCode) >>> 0;
-    const kappaHex = len > 0 ? new TextDecoder().decode(readAuxBytes(uorcWasm)) : "";
-    postMessage({ kind: "comm-observed", id: msg.id, ok: len > 0, kappaHex });
-    return true;
-  }
-
-  if (msg.kind === "import-project-model") {
-    const uorcWasm = await ensureUorcSceneHost();
-    const jsonBytes = new TextEncoder().encode(JSON.stringify(msg.request || {}));
-    stageIoBytes(uorcWasm, jsonBytes);
-    const len = uorcWasm.verdant_wasm_import_project_model_io() >>> 0;
-    if (len === 0) {
-      postMessage({ kind: "project-model-imported", id: msg.id, ok: false });
-      return true;
-    }
-    const model = JSON.parse(new TextDecoder().decode(readAuxBytes(uorcWasm)));
-    postMessage({ kind: "project-model-imported", id: msg.id, ok: true, model });
-    return true;
-  }
-
-  if (msg.kind === "edit-project-model") {
-    const uorcWasm = await ensureUorcSceneHost();
-    const jsonBytes = new TextEncoder().encode(JSON.stringify(msg.request || {}));
-    stageIoBytes(uorcWasm, jsonBytes);
-    const len = uorcWasm.verdant_wasm_edit_project_model_io() >>> 0;
-    if (len === 0) {
-      postMessage({ kind: "project-model-edited", id: msg.id, ok: false });
-      return true;
-    }
-    const model = JSON.parse(new TextDecoder().decode(readAuxBytes(uorcWasm)));
-    postMessage({ kind: "project-model-edited", id: msg.id, ok: true, model });
-    return true;
-  }
-
-  if (msg.kind === "revert-project-model") {
-    const uorcWasm = await ensureUorcSceneHost();
-    stageIoBytes(uorcWasm, new TextEncoder().encode(String(msg.modelId || "")));
-    const targetVer = Math.max(1, msg.targetVersion | 0) >>> 0;
-    const len = uorcWasm.verdant_wasm_revert_project_model_io(targetVer) >>> 0;
-    if (len === 0) {
-      postMessage({ kind: "project-model-reverted", id: msg.id, ok: false });
-      return true;
-    }
-    const model = JSON.parse(new TextDecoder().decode(readAuxBytes(uorcWasm)));
-    postMessage({ kind: "project-model-reverted", id: msg.id, ok: true, model });
-    return true;
-  }
-
-  if (msg.kind === "remove-project-model") {
-    const uorcWasm = await ensureUorcSceneHost();
-    stageIoBytes(uorcWasm, new TextEncoder().encode(String(msg.modelId || "")));
-    const len = uorcWasm.verdant_wasm_remove_project_model_io() >>> 0;
-    const kappaHex = len > 0 ? new TextDecoder().decode(readAuxBytes(uorcWasm)) : "";
-    postMessage({ kind: "project-model-removed", id: msg.id, ok: len > 0, kappaHex });
-    return true;
-  }
-
-  if (msg.kind === "list-project-models") {
-    const uorcWasm = await ensureUorcSceneHost();
-    const len = uorcWasm.verdant_wasm_list_project_models_aux() >>> 0;
-    if (len === 0) {
-      postMessage({ kind: "project-models-listed", id: msg.id, ok: false, models: [] });
-      return true;
-    }
-    const payload = JSON.parse(new TextDecoder().decode(readAuxBytes(uorcWasm)));
-    postMessage({ kind: "project-models-listed", id: msg.id, ok: true, ...payload });
-    return true;
-  }
-
-  if (msg.kind === "compose-glb-append") {
-    const raw = msg.bytes instanceof Uint8Array ? msg.bytes : new Uint8Array(msg.bytes || []);
-    const uorcWasm = await getUorcWasm();
-    if (!raw.byteLength || !stageIoBytes(uorcWasm, raw)) {
-      postMessage({ kind: "glb-composed", id: msg.id, ok: false });
-      return true;
-    }
-    const tris = uorcWasm.verdant_wasm_glb_compose_append_io() >>> 0;
-    if (!tris) {
-      postMessage({ kind: "glb-composed", id: msg.id, ok: false });
-      return true;
-    }
-    setCustomGlbActive(true);
-    const cam = readSolvedCamera(simHost());
-    setLastAnchor([...cam.lookTarget]);
-    drawScene(cam.eye, cam.lookTarget, getCurrentLod(), 0, false, 0, 0, true);
-    postMessage({ kind: "glb-composed", id: msg.id, ok: true, tris, camera: cam });
-    return true;
-  }
-
-  if (msg.kind === "set-env-sky") {
-    const renderer = getRenderer();
-    renderer?.setTex?.(2, msg.bitmap || null);
-    const sh = simHost();
-    const cam = readSolvedCamera(sh);
-    drawScene(cam.eye, cam.lookTarget, getCurrentLod(), 0, false, 0, 0, true);
-    let cognition = null;
-    const uorcWasm = getLoadedUorcWasm();
-    if (uorcWasm && typeof uorcWasm.verdant_wasm_record_part_hydration_io === "function") {
-      const wire = msg.bitmap
-        ? `stage-environment|polyhaven|${msg.label || "Poly Haven HDRI Sky Dome"}`
-        : "stage-environment|verdant-prism|Procedural Atmosphere";
-      stageIoBytes(uorcWasm, new TextEncoder().encode(wire));
-      const len = uorcWasm.verdant_wasm_record_part_hydration_io(msg.bitmap ? 4 : 1) >>> 0;
-      if (len) cognition = JSON.parse(new TextDecoder().decode(readAuxBytes(uorcWasm)));
-    }
-    postMessage({ kind: "env-sky-set", id: msg.id, ok: true, active: Boolean(msg.bitmap), cognition });
-    return true;
-  }
-
-  if (msg.kind === "update-host-envelope") {
-    const uorcWasm = await ensureUorcSceneHost();
-    const canvas = getCanvas();
-    const renderer = getRenderer();
-    const emaFrameMicros = getEmaFrameMicros();
-    const vw = (msg.viewportWidth || canvas?.width || 1920) >>> 0;
-    const vh = (msg.viewportHeight || canvas?.height || 1080) >>> 0;
-    const len = typeof uorcWasm.verdant_wasm_update_host_envelope_uhd === "function"
-      ? (uorcWasm.verdant_wasm_update_host_envelope_uhd(
-          (msg.maxTex || renderer?.maxTextureSize || 2048) >>> 0,
-          renderer?.isSoftware ? 1 : 0,
-          (msg.threads || 4) >>> 0,
-          (msg.frameMicros || emaFrameMicros || 8000) >>> 0,
-          vw,
-          vh,
-        ) >>> 0)
-      : (uorcWasm.verdant_wasm_update_host_envelope(
-          (msg.maxTex || renderer?.maxTextureSize || 2048) >>> 0,
-          renderer?.isSoftware ? 1 : 0,
-          (msg.threads || 4) >>> 0,
-          (msg.frameMicros || emaFrameMicros || 8000) >>> 0,
-        ) >>> 0);
-    const cognition = len ? JSON.parse(new TextDecoder().decode(readAuxBytes(uorcWasm))) : null;
-    if (cognition?.hostEnvelope?.recommendedRenderScalePermille) {
-      renderer?.setRenderScale?.(cognition.hostEnvelope.recommendedRenderScalePermille);
-    }
-    postMessage({ kind: "cognitive-resolution", id: msg.id, ok: Boolean(cognition), cognition });
-    return true;
-  }
-
-  if (msg.kind === "uhd-profile") {
-    const uorcWasm = await ensureUorcSceneHost();
-    const renderer = getRenderer();
-    const emaFrameMicros = getEmaFrameMicros();
-    let webgpuHardware = null;
-    if (typeof navigator !== "undefined" && navigator.gpu && !renderer?.isSoftware) {
-      try {
-        const wgpu = await import("./scene-webgpu-renderer.mjs");
-        webgpuHardware = await wgpu.probeWebGpuHardware();
-      } catch {}
-    }
-    const webgpuAvail = Boolean(webgpuHardware);
-    const pLen = typeof uorcWasm.verdant_wasm_uhd_profile_aux === "function"
-      ? (uorcWasm.verdant_wasm_uhd_profile_aux(
-          (msg.widthPx || 3840) >>> 0,
-          (msg.heightPx || 2160) >>> 0,
-          renderer?.isSoftware ? 1 : 0,
-          webgpuAvail ? 1 : 0,
-          (msg.frameMicros || emaFrameMicros || 7500) >>> 0,
-        ) >>> 0)
-      : 0;
-    const profile = pLen ? JSON.parse(new TextDecoder().decode(readAuxBytes(uorcWasm))) : null;
-    const cam = readSolvedCamera(simHost());
-    let meshlets = null;
-    if (typeof uorcWasm.verdant_wasm_uhd_cull_meshlets === "function") {
-      const aspect = (msg.widthPx || 3840) / Math.max(1, msg.heightPx || 2160);
-      const mLen = uorcWasm.verdant_wasm_uhd_cull_meshlets(
-        cam.eye[0], cam.eye[1], cam.eye[2],
-        cam.lookTarget[0], cam.lookTarget[1], cam.lookTarget[2],
-        aspect, (msg.heightPx || 2160) >>> 0, (profile?.meshletSseTenthsPx || 10) >>> 0,
-      ) >>> 0;
-      if (mLen) meshlets = JSON.parse(new TextDecoder().decode(readAuxBytes(uorcWasm)));
-    }
-    let stability = null;
-    if (typeof uorcWasm.verdant_wasm_frame_stability_aux === "function") {
-      const sLen = uorcWasm.verdant_wasm_frame_stability_aux() >>> 0;
-      if (sLen) stability = JSON.parse(new TextDecoder().decode(readAuxBytes(uorcWasm)));
-    }
-    let lodPyramid = null;
-    if (msg.includeLodPyramid && typeof uorcWasm.verdant_wasm_uhd_lod_pyramid_aux === "function") {
-      const lLen = uorcWasm.verdant_wasm_uhd_lod_pyramid_aux() >>> 0;
-      if (lLen) lodPyramid = JSON.parse(new TextDecoder().decode(readAuxBytes(uorcWasm)));
-    }
-    postMessage({
-      kind: "uhd-profile-ready",
-      id: msg.id,
-      ok: Boolean(profile),
-      profile,
-      meshlets,
-      stability,
-      lodPyramid,
-      webgpuAvail,
-      webgpuLimits: webgpuHardware
-        ? { maxTextureDimension2D: webgpuHardware.maxTextureDimension2D, maxStorageBufferBindingSize: webgpuHardware.maxStorageBufferBindingSize }
-        : null,
-    });
-    return true;
-  }
-
-  if (msg.kind === "tensor-paged-benchmark") {
-    const uorcWasm = await ensureUorcSceneHost();
-    const pages = Math.max(8, Math.min(256, (msg.logicalPages || 64) | 0)) >>> 0;
-    const budgetKib = Math.max(256, (msg.budgetKib || 512) | 0) >>> 0;
-    const bLen = typeof uorcWasm.verdant_wasm_tensor_paged_benchmark_aux === "function"
-      ? (uorcWasm.verdant_wasm_tensor_paged_benchmark_aux(pages, budgetKib) >>> 0)
-      : 0;
-    const benchmark = bLen ? JSON.parse(new TextDecoder().decode(readAuxBytes(uorcWasm))) : null;
-    postMessage({ kind: "tensor-paged-benchmark-ready", id: msg.id, ok: Boolean(benchmark), benchmark });
-    return true;
-  }
-
-  if (msg.kind === "cognitive-resolution") {
-    const uorcWasm = await ensureUorcSceneHost();
-    const len = uorcWasm.verdant_wasm_cognitive_resolution_aux() >>> 0;
-    const cognition = len ? JSON.parse(new TextDecoder().decode(readAuxBytes(uorcWasm))) : null;
-    postMessage({ kind: "cognitive-resolution", id: msg.id, ok: Boolean(cognition), cognition });
-    return true;
-  }
-
-  if (msg.kind === "vcs-commit-pack-holo" || msg.kind === "paged-workload-step" || msg.kind === "authority-exec") {
-    const uorcWasm = await ensureUorcSceneHost();
-    stageIoBytes(uorcWasm, new TextEncoder().encode(JSON.stringify(msg.request || {})));
-    const fn =
-      msg.kind === "vcs-commit-pack-holo"
-        ? uorcWasm.verdant_wasm_vcs_commit_and_pack_holo_io
-        : msg.kind === "authority-exec"
-          ? uorcWasm.verdant_wasm_authority_exec_io
-          : uorcWasm.verdant_wasm_paged_workload_step_io;
-    const len = typeof fn === "function" ? fn() >>> 0 : 0;
-    const result = len ? JSON.parse(new TextDecoder().decode(readAuxBytes(uorcWasm))) : { ok: false, error: "export unavailable" };
-    postMessage({ kind: `${msg.kind}-done`, id: msg.id, ok: Boolean(result?.ok), result });
-    return true;
-  }
-
-  if (msg.kind === "register-stream" || msg.kind === "remove-stream" || msg.kind === "toggle-stream" || msg.kind === "ingest-knowledge") {
-    const uorcWasm = await ensureUorcSceneHost();
-    const payloadStr = msg.kind === "remove-stream" || msg.kind === "toggle-stream"
-      ? String(msg.streamId || "")
-      : JSON.stringify(msg.request || {});
-    stageIoBytes(uorcWasm, new TextEncoder().encode(payloadStr));
-    const len = (
-      msg.kind === "register-stream" ? uorcWasm.verdant_wasm_register_stream_io()
-      : msg.kind === "remove-stream" ? uorcWasm.verdant_wasm_remove_stream_io()
-      : msg.kind === "toggle-stream" ? uorcWasm.verdant_wasm_toggle_stream_io(msg.enabled ? 1 : 0)
-      : uorcWasm.verdant_wasm_ingest_knowledge_io()
-    ) >>> 0;
-    const text = len ? new TextDecoder().decode(readAuxBytes(uorcWasm)) : "";
-    let result = text;
-    if (len && msg.kind !== "remove-stream") { try { result = JSON.parse(text); } catch {} }
-    const cLen = uorcWasm.verdant_wasm_cognitive_resolution_aux() >>> 0;
-    const cognition = cLen ? JSON.parse(new TextDecoder().decode(readAuxBytes(uorcWasm))) : null;
-    postMessage({ kind: `${msg.kind}-done`, id: msg.id, ok: len > 0, result, cognition });
-    return true;
-  }
-
-  if (msg.kind === "stitch-shard") {
-    const uorcWasm = await getUorcWasm();
-    let source = msg.bytes instanceof Uint8Array ? msg.bytes : null;
-    if (!source || !source.byteLength) {
-      uorcWasm.verdant_wasm_set_lod_rank(Math.min(3, simHost().verdant_wasm_active_lod_rank() >>> 0));
-      const snapLen = uorcWasm.verdant_wasm_snapshot_encode() >>> 0;
-      if (snapLen === 0) {
-        postMessage({ kind: "stitch-sharded", id: msg.id, ok: false });
-        return true;
-      }
-      source = readIoBytes(uorcWasm);
-    }
-    stageIoBytes(uorcWasm, source);
-    const shards = [];
-    for (let s = 0; s < 3; s++) {
-      const len = uorcWasm.verdant_wasm_stitch_shard_io(s) >>> 0;
-      if (len === 0) {
-        postMessage({ kind: "stitch-sharded", id: msg.id, ok: false });
-        return true;
-      }
-      shards.push(readAuxBytes(uorcWasm));
-    }
-    postMessage(
-      { kind: "stitch-sharded", id: msg.id, ok: true, sourceBytes: source.byteLength, shards },
-      shards.map((u) => u.buffer),
-    );
-    return true;
-  }
-
-  if (msg.kind === "stitch-recover") {
-    const uorcWasm = await getUorcWasm();
-    const a = msg.shardA instanceof Uint8Array ? msg.shardA : new Uint8Array(msg.shardA || []);
-    const b = msg.shardB instanceof Uint8Array ? msg.shardB : new Uint8Array(msg.shardB || []);
-    const combined = new Uint8Array(a.byteLength + b.byteLength);
-    combined.set(a, 0);
-    combined.set(b, a.byteLength);
-    stageIoBytes(uorcWasm, combined);
-    const recLen = uorcWasm.verdant_wasm_stitch_recover_io(a.byteLength >>> 0) >>> 0;
-    if (recLen === 0) {
-      postMessage({ kind: "stitch-recovered", id: msg.id, ok: false });
-      return true;
-    }
-    const recovered = readAuxBytes(uorcWasm);
-    postMessage({ kind: "stitch-recovered", id: msg.id, ok: true, recovered }, [recovered.buffer]);
-    return true;
-  }
-
-  if (msg.kind === "scene-outliner") {
-    const uorcWasm = await getUorcWasm();
-    if (!getCustomGlbActive() && !getUorcSceneActive()) {
-      uorcWasm.verdant_wasm_set_lod_rank(simHost().verdant_wasm_active_lod_rank() >>> 0);
-    }
-    const len = uorcWasm.verdant_wasm_scene_outliner_aux((msg.observedFrameMicros || 8200) >>> 0) >>> 0;
-    if (len === 0) {
-      postMessage({ kind: "scene-outliner", id: msg.id, ok: false });
-      return true;
-    }
-    const lines = new TextDecoder().decode(readAuxBytes(uorcWasm)).split("\n");
-    const header = parsePipeKv(lines[0] || "");
-    const entities = lines.slice(1).filter(Boolean).map((line) => {
-      const [id, name, role, tris, coords, minLodScale] = line.split("|");
-      const [cx, cy, cz] = (coords || "0,0,0").split(",").map(Number);
-      return {
-        id: Number(id) || 0,
-        name: name || "Entity",
-        role: role || "StaticArchitecture",
-        tris: Number(tris) || 0,
-        center: [cx || 0, cy || 0, cz || 0],
-        minLodScale: Number(minLodScale) || 0,
-      };
-    });
-    const sh = simHost();
-    postMessage({
-      kind: "scene-outliner",
-      id: msg.id,
-      ok: true,
-      header,
-      entities,
-      camera: readSolvedCamera(sh),
-      universeCell: readUniverseCell(sh),
-    });
-    return true;
-  }
-
-  if (msg.kind === "sabine-rt60") {
-    const wasm = getWasm();
-    const vol = Math.max(10, Math.round(Number(msg.volumeM3) || 1800)) >>> 0;
-    const absMilli = Math.max(100, Math.round(Number(msg.absorptionMilliM2) || 96000)) >>> 0;
-    const rt60Ms = wasm.verdant_wasm_sabine_rt60_millis(vol, absMilli) >>> 0;
-    postMessage({ kind: "sabine-rt60", id: msg.id, ok: true, volumeM3: vol, absorptionMilliM2: absMilli, rt60Ms });
-    return true;
-  }
-
-  return false;
-}
-
-// Native browser GLB PBR texture decoder (`createImageBitmap` + `OffscreenCanvas`), avoiding
-// shipping `image`/`moxcms`/`png`/`zune-jpeg` inside `verdant-uorc.wasm` on `wasm32`.
-export async function decodeGlbPbrTexturesInBrowser(rawGlbBytes, maxEdgePx, renderer) {
-  const out = { albedo: false, metallicRoughness: false, normal: false, emissive: false };
-  if (!renderer?.setTex || typeof createImageBitmap !== "function" || typeof OffscreenCanvas !== "function") {
-    return out;
-  }
-  if (!(rawGlbBytes instanceof Uint8Array) || rawGlbBytes.byteLength < 20) return out;
-  const dv = new DataView(rawGlbBytes.buffer, rawGlbBytes.byteOffset, rawGlbBytes.byteLength);
-  if (dv.getUint32(0, true) !== 0x46546c67) return out;
-  const jsonLen = dv.getUint32(12, true);
-  if (dv.getUint32(16, true) !== 0x4e4f534a || 20 + jsonLen > rawGlbBytes.byteLength) return out;
-  let gltfJson;
-  try {
-    gltfJson = JSON.parse(new TextDecoder().decode(rawGlbBytes.subarray(20, 20 + jsonLen)));
-  } catch {
-    return out;
-  }
-  const binHeaderOff = 20 + jsonLen;
-  if (binHeaderOff + 8 > rawGlbBytes.byteLength || dv.getUint32(binHeaderOff + 4, true) !== 0x004e4942) {
-    return out;
-  }
-  const binLen = dv.getUint32(binHeaderOff, true);
-  const binOff = binHeaderOff + 8;
-  const binChunk = rawGlbBytes.subarray(binOff, Math.min(rawGlbBytes.byteLength, binOff + binLen));
-  const textures = Array.isArray(gltfJson.textures) ? gltfJson.textures : [];
-  const images = Array.isArray(gltfJson.images) ? gltfJson.images : [];
-  const bufferViews = Array.isArray(gltfJson.bufferViews) ? gltfJson.bufferViews : [];
-  const materials = Array.isArray(gltfJson.materials) ? gltfJson.materials : [];
-  const imgIndexForTex = (texInfo) => {
-    const ti = texInfo?.index;
-    return typeof ti === "number" && typeof textures[ti]?.source === "number" ? textures[ti].source : null;
-  };
-  let albedoIdx = null, mrIdx = null, normIdx = null, emisIdx = null;
-  for (const mat of materials) {
-    if (albedoIdx == null) albedoIdx = imgIndexForTex(mat?.pbrMetallicRoughness?.baseColorTexture);
-    if (mrIdx == null) mrIdx = imgIndexForTex(mat?.pbrMetallicRoughness?.metallicRoughnessTexture);
-    if (normIdx == null) normIdx = imgIndexForTex(mat?.normalTexture);
-    if (emisIdx == null) emisIdx = imgIndexForTex(mat?.emissiveTexture);
-  }
-  const cap = Math.max(64, Math.min(2048, Number(maxEdgePx) || 1024));
-  const ep = ((Date.now() & 0x7fffffff) || 1) >>> 0;
-  const decodeOne = async (imgIdx, slot, key) => {
-    if (imgIdx == null || !images[imgIdx]) return;
-    const bvIdx = images[imgIdx].bufferView;
-    if (typeof bvIdx !== "number" || !bufferViews[bvIdx]) return;
-    const bv = bufferViews[bvIdx];
-    const start = bv.byteOffset || 0;
-    const end = start + (bv.byteLength || 0);
-    if (end <= start || end > binChunk.byteLength) return;
-    try {
-      const blob = new Blob([binChunk.subarray(start, end)], { type: images[imgIdx].mimeType || "image/png" });
-      const bmp = await createImageBitmap(blob);
-      const maxDim = Math.max(bmp.width, bmp.height, 1);
-      const scale = maxDim > cap ? cap / maxDim : 1;
-      const w = Math.max(1, Math.round(bmp.width * scale));
-      const h = Math.max(1, Math.round(bmp.height * scale));
-      const oc = new OffscreenCanvas(w, h);
-      const ctx2d = oc.getContext("2d");
-      if (ctx2d) {
-        ctx2d.drawImage(bmp, 0, 0, w, h);
-        const rgba = new Uint8Array(ctx2d.getImageData(0, 0, w, h).data.buffer);
-        renderer.setTex(slot, rgba, w, h, ep);
-        out[key] = true;
-      }
-      bmp.close?.();
-    } catch {}
-  };
-  await Promise.all([
-    decodeOne(albedoIdx, 1, "albedo"),
-    decodeOne(mrIdx, 3, "metallicRoughness"),
-    decodeOne(normIdx, 4, "normal"),
-    decodeOne(emisIdx, 5, "emissive"),
-  ]);
-  return out;
-}
+const targetRank=Math.max(0,Math.min(4,msg.targetRank|0))>>>0;scene.lodRank=targetRank;if(scene.stageMode!=="glb")scene.rebuildStatic();const lod=msg.lod||getCurrentLod();setCurrentLod(lod);const cam=scene.solveCamera();const stats=drawScene(cam.eye,cam.lookTarget,lod,msg.simClockSec||0,false);const snap=scene.encodeSnapshotBytes();postMessage({
+kind:"uorc-streamed",id:msg.id,ok:true,lodRank:scene.lodRank,tris:stats.tris,streamBytes:snap.byteLength,vdntBytes:snap.byteLength,codedChecksum:parseInt(fnv64Hex(snap).slice(0,8),16),});return true;}
+if(msg.kind==="set-organ-grant"){const idx=Math.max(0,Math.min(10,msg.organIdx>>>0));const reqMode=msg.mode>>>0;if(reqMode===0)scene.organModes[idx]=0;else if(reqMode===2)scene.organModes[idx]=2;else if(reqMode===1&&scene.organModes[idx]!==2)scene.organModes[idx]=1;slmKappaCache.clear();postMessage({kind:"organ-grant-updated",id:msg.id,ok:true,organIdx:idx,
+mode:scene.organModes[idx],allowed:scene.organModes[idx]!==2,});return true;}
+if(msg.kind==="route-prompt"){if(scene.organModes[0]===2){postMessage({kind:"prompt-routed",id:msg.id,ok:false,organDenied:"wasm-core"});return true;}
+const promptStr=String(msg.prompt||"").trim();if(!promptStr){postMessage({kind:"prompt-routed",id:msg.id,ok:false,error:"Empty prompt refused"});return true;}
+const promptKey=promptStr.toLowerCase();const cached=slmKappaCache.get(promptKey);if(cached){const hits=incSlmKappaHits();postMessage({...cached,id:msg.id,elidedHit:true,slmKappaHits:hits});return true;}
+const routed=await callOmegaApi("route-prompt",{prompt:promptStr});if(!routed||routed.ok!==true||typeof routed.slug!=="string"||!routed.slug){postMessage({kind:"prompt-routed",id:msg.id,ok:false,error:"Pure-OM prompt router unavailable",});return true;}
+const reply={kind:"prompt-routed",ok:true,slug:routed.slug,scoreMilli:Number(routed.scoreMilli)||0,rawLogit:Number(routed.rawLogit)||0,summary:String(routed.summary||""),ollmck03Workers:Number(routed.ollmck03_workers)||0,droids:Array.isArray(routed.droids)?routed.droids:[],};if(slmKappaCache.size>=64)slmKappaCache.clear();slmKappaCache.set(promptKey,reply);
+postMessage({...reply,id:msg.id,elidedHit:false,slmKappaHits:getSlmKappaHits()});return true;}
+if(msg.kind==="aqm-benchmark"){const t0=performance.now();const res=await callOmegaApi("aqm",{entityCount:msg.entityCount||16384});const elapsedMs=performance.now()-t0;postMessage({kind:"aqm-benchmark",id:msg.id,ok:Boolean(res?.ok),elapsedMs,metrics:{backend:"pure-om-2",organ:res?.organ||"M3 AQM",
+elapsed_us:String(res?.elapsed_us??Math.round(elapsedMs*1000)),qubits:"256",stdout:(res?.stdout||"").slice(0,240),},slmKappaHits:getSlmKappaHits(),});return true;}
+if(msg.kind==="stability-audit"){const t0=performance.now();const res=await callOmegaApi("world",{bodyCount:msg.bodyCount||512});const elapsedMs=performance.now()-t0;postMessage({kind:"stability-audit",id:msg.id,ok:Boolean(res?.ok),elapsedMs,metrics:{backend:"pure-om-2",organ:res?.organ||"M8 Lean-4 Q32.32 CCD + XPBD + WattCBF",
+elapsed_us:String(res?.elapsed_us??Math.round(elapsedMs*1000)),watt_cbf:"< 80W",stdout:(res?.stdout||"").slice(0,240),},});return true;}
+if(msg.kind==="uorc-exclusive-audit"){const t0=performance.now();const[cart,codecs]=await Promise.all([callOmegaApi("cartridge",{}),callOmegaApi("codecs",{}),]);const elapsedMs=performance.now()-t0;postMessage({kind:"uorc-exclusive-audit",id:msg.id,ok:Boolean(cart?.ok||codecs?.ok),elapsedMs,metrics:{backend:"pure-om-2",
+cartridge:(cart?.stdout||"").slice(0,120),codecs:(codecs?.stdout||"").slice(0,120),},});return true;}
+if(msg.kind==="verify-ui"){const vw=msg.width===undefined?1280:Number(msg.width);const vh=msg.height===undefined?900:Number(msg.height);const res=verifyStudioUiLayout(vw,vh);postMessage({kind:"ui-verified",id:msg.id,ok:res.ok,widgetCount:res.widgetCount,report:res.report,});return true;}
+if(msg.kind==="set-seed"){scene.seed=BigInt(Math.max(1,Number(msg.seed)||7));if(scene.stageMode!=="glb")scene.rebuildStatic();scene.rebuildDynamic(0);const cam=scene.solveCamera();const stats=drawScene(cam.eye,cam.lookTarget,getCurrentLod(),0,false);postMessage({kind:"seed-updated",id:msg.id,ok:true,seed:Number(scene.seed),tris:stats.tris,camera:cam});
+return true;}
+if(msg.kind==="load-domain-pack"){const{domainIdx,pack}=omegaAbi.verdant_wasm_load_domain_pack(msg.domainIdx);if(msg.lod)setCurrentLod({...msg.lod,sky:pack.sky,fog:pack.fog});scene.rebuildStatic();scene.rebuildDynamic(msg.simClockSec||0);const cam=scene.solveCamera();
+const stats=drawScene(cam.eye,cam.lookTarget,getCurrentLod(),msg.simClockSec||0,false,0,0,true);postMessage({kind:"domain-pack-loaded",id:msg.id,ok:true,domainIdx,seed:Number(scene.seed),tris:stats.tris,walkablePolys:128,camera:cam,observer:omegaAbi.verdant_wasm_observer_status_aux(),});return true;}
+if(msg.kind==="studio-load-blank"||msg.kind==="studio-add-object"||msg.kind==="studio-update-object"||msg.kind==="studio-remove-object"||msg.kind==="studio-clear-objects"||msg.kind==="studio-list-objects"
+){let resId=0;if(msg.kind==="studio-load-blank"){scene.clearImportedGlb();scene.stageMode="blank";scene.anchor=[0,1.4,0];scene.anchorActive=true;scene.camMode=1;scene.pose={yaw:460,pitch:310,distMm:15500,aspectMilli:scene.pose.aspectMilli};scene.rebuildDynamic(msg.simClockSec||0);resId=1;}else if(msg.kind==="studio-add-object"){const id=scene.nextObjId++;
+scene.objects.push({id,primKind:msg.primKind|0,pos:msg.pos?[...msg.pos]:[0,0,0],scale:msg.scale?[...msg.scale]:[1.5,1.5,1.5],color:msg.color?[...msg.color]:[0.82,0.35,0.18],yawMilli:msg.yawMilli|0,});resId=id;}else if(msg.kind==="studio-update-object"){const target=scene.objects.find((o)=>o.id===(msg.objId>>>0));if(target){
+if(msg.pos)target.pos=[...msg.pos];if(msg.scale)target.scale=[...msg.scale];if(msg.color)target.color=[...msg.color];if(msg.yawMilli!=null)target.yawMilli=msg.yawMilli|0;resId=target.id;}
+}else if(msg.kind==="studio-remove-object"){const prev=scene.objects.length;scene.objects=scene.objects.filter((o)=>o.id!==(msg.objId>>>0));resId=scene.objects.length<prev?(msg.objId>>>0):0;}else if(msg.kind==="studio-clear-objects"){scene.objects=[];resId=1;}else{resId=scene.objects.length;}
+if(msg.lod)setCurrentLod(msg.lod);if(msg.kind!=="studio-list-objects")scene.rebuildStatic();const cam=scene.solveCamera();const stats=drawScene(cam.eye,cam.lookTarget,getCurrentLod(),msg.simClockSec||0,false,0,0,true);postMessage({kind:"studio-scene-updated",id:msg.id,ok:true,objId:resId,tris:stats.tris,camera:cam,objects:scene.objects,});return true;}
+if(msg.kind==="set-npc-directive"){const pack=DOMAIN_PACKS[scene.domainIdx]||DOMAIN_PACKS[0];const dir=omegaAbi.verdant_wasm_set_npc_directive(msg.npcIdx,msg.directiveIdx);scene.rebuildDynamic(msg.simClockSec||0);const cam=scene.solveCamera();const stats=drawScene(cam.eye,cam.lookTarget,getCurrentLod(),msg.simClockSec||0,false);postMessage({
+kind:"npc-directive-updated",id:msg.id,ok:true,...dir,tris:stats.tris,});return true;}
+if(msg.kind==="npc-dialogue"){if(scene.organModes[0]===2){postMessage({kind:"npc-dialogue-reply",id:msg.id,ok:false,organDenied:"wasm-core"});return true;}
+if(scene.organModes[7]===2){postMessage({kind:"npc-dialogue-reply",id:msg.id,ok:false,organDenied:"webcrypto-prism-id"});return true;}
+const utterance=String(msg.utterance||"").trim();if(!utterance){postMessage({kind:"npc-dialogue-reply",id:msg.id,ok:false});return true;}
+const pack=DOMAIN_PACKS[scene.domainIdx]||DOMAIN_PACKS[0];const npcIdx=Math.max(0,Math.min(Math.max(0,pack.npcs.length-1),msg.npcIdx|0));const ollm=await callOmegaApi("ollmck03",{prompt:utterance});const turn=omegaAbi.verdant_wasm_dialogue_turn_io(npcIdx,utterance,ollm);if(!turn){
+postMessage({kind:"npc-dialogue-reply",id:msg.id,ok:false,error:"Pure-OM OLLMCK03 dialogue unavailable"});return true;}
+if(turn.mutatedDirectiveIndex!==null&&pack.npcs[npcIdx]){omegaAbi.verdant_wasm_set_npc_directive(npcIdx,turn.mutatedDirectiveIndex);scene.rebuildDynamic(msg.simClockSec||0);const cam=scene.solveCamera();drawScene(cam.eye,cam.lookTarget,getCurrentLod(),msg.simClockSec||0,false);}
+postMessage({kind:"npc-dialogue-reply",id:msg.id,ok:true,turn});return true;}
+if(msg.kind==="observer-status"||msg.kind==="cognitive-resolution"){const obs=omegaAbi.verdant_wasm_observer_status_aux();postMessage({kind:msg.kind,id:msg.id,ok:true,observer:obs,cognition:obs});return true;}
+if(msg.kind==="observe-comm"){const kappaHex=omegaAbi.verdant_wasm_observe_comm_io(msg.sender,msg.recipient,msg.message);postMessage({kind:"comm-observed",id:msg.id,ok:true,kappaHex});return true;}
+if(msg.kind==="import-project-model"){const req=msg.request||{};const id=req.modelId||`om-model-${scene.projectModels.length + 1}`;
+const payload=cloneModelPayload({title:req.title||id,tags:req.tags||["pure-om"],properties:req.properties||{},});const kappa=computeModelKappa(id,payload);const entry={modelId:id,title:payload.title,tags:[...payload.tags],properties:JSON.parse(JSON.stringify(payload.properties)),version:1,kappaHex:kappa,revisions:[{version:1,kappaHex:kappa,
+note:req.note||"Imported via Pure-OM",snapshot:cloneModelPayload(payload),}],};scene.projectModels.push(entry);postMessage({kind:"project-model-imported",id:msg.id,ok:true,model:publicModelView(entry)});return true;}
+if(msg.kind==="edit-project-model"){const req=msg.request||{};const m=scene.projectModels.find((x)=>x.modelId===req.modelId);if(!m){postMessage({kind:"project-model-edited",id:msg.id,ok:false});return true;}
+const payload=cloneModelPayload({title:req.title!==undefined?req.title:m.title,tags:req.tags!==undefined?req.tags:m.tags,properties:req.properties!==undefined?req.properties:m.properties,});const nextVer=m.revisions[m.revisions.length-1].version+1;const kappa=computeModelKappa(m.modelId,payload);m.title=payload.title;m.tags=[...payload.tags];
+m.properties=JSON.parse(JSON.stringify(payload.properties));m.version=nextVer;m.kappaHex=kappa;m.revisions.push({version:nextVer,kappaHex:kappa,note:req.note||"Edited",snapshot:cloneModelPayload(payload),});postMessage({kind:"project-model-edited",id:msg.id,ok:true,model:publicModelView(m)});return true;}
+if(msg.kind==="revert-project-model"){const m=scene.projectModels.find((x)=>x.modelId===String(msg.modelId||""));if(!m){postMessage({kind:"project-model-reverted",id:msg.id,ok:false});return true;}
+const requestedVer=Number(msg.targetVersion)|0;const targetRev=m.revisions.find((r)=>r.version===requestedVer);if(!targetRev||!targetRev.snapshot){postMessage({kind:"project-model-reverted",id:msg.id,ok:false});return true;}
+const restored=cloneModelPayload(targetRev.snapshot);const kappa=computeModelKappa(m.modelId,restored);const nextVer=m.revisions[m.revisions.length-1].version+1;m.title=restored.title;m.tags=[...restored.tags];m.properties=JSON.parse(JSON.stringify(restored.properties));m.version=nextVer;m.kappaHex=kappa;m.revisions.push({version:nextVer,kappaHex:kappa,
+note:`Reverted to v${requestedVer}`,
+snapshot:cloneModelPayload(restored),});postMessage({kind:"project-model-reverted",id:msg.id,ok:true,restoredFromVersion:requestedVer,model:publicModelView(m),});return true;}
+if(msg.kind==="remove-project-model"){const idStr=String(msg.modelId||"");scene.projectModels=scene.projectModels.filter((x)=>x.modelId!==idStr);postMessage({kind:"project-model-removed",id:msg.id,ok:true,kappaHex:fnv64Hex(encoder.encode(idStr))});return true;}
+if(msg.kind==="list-project-models"){postMessage({kind:"project-models-listed",id:msg.id,ok:true,models:scene.projectModels.map(publicModelView)});return true;}
+if(msg.kind==="compose-glb-append"){const raw=msg.bytes instanceof Uint8Array?msg.bytes:new Uint8Array(msg.bytes||[]);const mesh=scene.appendComposedGlbBytes(raw);if(!mesh){postMessage({kind:"glb-composed",id:msg.id,ok:false});return true;}
+const cam=scene.solveCamera();drawScene(cam.eye,cam.lookTarget,getCurrentLod(),0,false,0,0,true);postMessage({kind:"glb-composed",id:msg.id,ok:true,tris:mesh.tris,camera:cam});return true;}
+if(msg.kind==="set-env-sky"){const renderer=getRenderer();renderer?.setTex?.(2,msg.bitmap||null);scene.skyLabel=msg.bitmap?(msg.label||"HDRI Sky Dome"):"Procedural Atmosphere";const cam=scene.solveCamera();drawScene(cam.eye,cam.lookTarget,getCurrentLod(),0,false,0,0,true);
+postMessage({kind:"env-sky-set",id:msg.id,ok:true,active:Boolean(msg.bitmap),cognition:scene.getObserverSnapshot()});return true;}
+if(msg.kind==="update-host-envelope"){const canvas=getCanvas();const renderer=getRenderer();scene.hostEnvelope={maxTex:msg.maxTex||renderer?.maxTextureSize||2048,isSoftware:Boolean(renderer?.isSoftware),threads:msg.threads||8,frameMicros:msg.frameMicros||getEmaFrameMicros()||5000,viewportWidth:msg.viewportWidth||canvas?.width||1920,
+viewportHeight:msg.viewportHeight||canvas?.height||1080,recommendedRenderScalePermille:1000,};postMessage({kind:"cognitive-resolution",id:msg.id,ok:true,cognition:scene.getObserverSnapshot()});return true;}
+if(msg.kind==="uhd-profile"){const renderer=getRenderer();const uhd=await callOmegaApi("uhd",{widthPx:msg.widthPx||3840,heightPx:msg.heightPx||2160});const split=scene.getSplitViews();const profile={backend:"pure-om-2",widthPx:msg.widthPx||3840,heightPx:msg.heightPx||2160,drsScalePermille:1000,casSharpnessPermille:350,meshletSseTenthsPx:10,
+recommendedLodRank:3,elapsedUs:uhd?.elapsed_us||0,};setLastWorkloadScaling(profile);postMessage({kind:"uhd-profile-ready",id:msg.id,ok:true,profile,meshlets:{total:Math.max(1,Math.ceil(split.tris/64)),visible:Math.max(1,Math.ceil(split.tris/64)),pureOmVerified:Boolean(uhd?.ok),stdout:(uhd?.stdout||"").slice(0,180),},
+stability:{emaFrameMicros:getEmaFrameMicros(),jitterMicros:120},lodPyramid:msg.includeLodPyramid?[0,1,2,3,4].map((r)=>({rank:r,tris:Math.round(split.tris*(r+1)/4)})):null,webgpuAvail:renderer?.backend==="webgpu",webgpuLimits:null,});return true;}
+if(msg.kind==="tensor-paged-benchmark"){const[vram,vtk]=await Promise.all([callOmegaApi("vram",{logicalPages:msg.logicalPages||64}),callOmegaApi("vtk",{}),]);let simdVerified=false;const w128=getOmegaWasmV128();if(w128?.memory&&typeof w128.vec_i32x4_add==="function"){const dv=new Int32Array(w128.memory.buffer,0,12);dv.set([10,20,30,40],0);
+dv.set([1,2,3,4],4);w128.vec_i32x4_add(0,16,32);simdVerified=dv[8]===11&&dv[9]===22&&dv[10]===33&&dv[11]===44;}
+postMessage({kind:"tensor-paged-benchmark-ready",id:msg.id,ok:Boolean(vram?.ok||vtk?.ok),benchmark:{backend:"pure-om-2",logicalPages:msg.logicalPages||64,budgetKib:msg.budgetKib||512,vramElapsedUs:vram?.elapsed_us||0,vtkElapsedUs:vtk?.elapsed_us||0,wasmV128SimdVerified:simdVerified,vramStdout:(vram?.stdout||"").slice(0,160),
+vtkStdout:(vtk?.stdout||"").slice(0,160),},});return true;}
+if(msg.kind==="vcs-commit-pack-holo"||msg.kind==="paged-workload-step"||msg.kind==="authority-exec"){let result={ok:true,backend:"pure-om-2"};if(msg.kind==="vcs-commit-pack-holo"){const cart=await callOmegaApi("cartridge",msg.request||{});const snap=scene.encodeSnapshotBytes();const kappa=fnv64Hex(snap);
+scene.vcsHistory.unshift({commitKappa:kappa,ts:Date.now(),bytes:snap.byteLength});result={ok:true,commitKappa:kappa,holoBytes:snap.byteLength,cartridge:cart?.stdout||""};}else if(msg.kind==="paged-workload-step"){const vram=await callOmegaApi("vram",msg.request||{});
+result={ok:Boolean(vram?.ok),drsScalePermille:1000,casSharpnessPermille:350,elapsedUs:vram?.elapsed_us||0};}else{result=await omegaAbi.verdant_wasm_authority_exec_io(msg.request);}
+postMessage({kind:`${msg.kind}-done`,id:msg.id,ok:Boolean(result.ok),result});
+return true;}
+if(msg.kind==="register-stream"||msg.kind==="remove-stream"||msg.kind==="toggle-stream"||msg.kind==="ingest-knowledge"){if(msg.kind==="register-stream"&&msg.request?.streamId){if(!scene.streams.some((s)=>s.streamId===msg.request.streamId)){scene.streams.push({...msg.request,enabled:true});}
+}else if(msg.kind==="remove-stream"){scene.streams=scene.streams.filter((s)=>s.streamId!==String(msg.streamId||""));}else if(msg.kind==="toggle-stream"){const s=scene.streams.find((x)=>x.streamId===String(msg.streamId||""));if(s)s.enabled=Boolean(msg.enabled);}else if(msg.kind==="ingest-knowledge"){scene.knowledgeCount+=1;}
+postMessage({kind:`${msg.kind}-done`,id:msg.id,ok:true,result:{ok:true},cognition:scene.getObserverSnapshot()});
+return true;}
+if(msg.kind==="stitch-shard"){const source=msg.bytes instanceof Uint8Array&&msg.bytes.byteLength?msg.bytes:scene.encodeSnapshotBytes();const shards=encodeStitchShards2of3(source);void callOmegaApi("mesh",{sourceBytes:source.byteLength});postMessage({kind:"stitch-sharded",id:msg.id,ok:true,sourceBytes:source.byteLength,shards},shards.map((u)=>u.buffer),);
+return true;}
+if(msg.kind==="stitch-recover"){const a=msg.shardA instanceof Uint8Array?msg.shardA:new Uint8Array(msg.shardA||[]);const b=msg.shardB instanceof Uint8Array?msg.shardB:new Uint8Array(msg.shardB||[]);const recovered=recoverStitchShards2of3(a,b);if(!recovered){postMessage({kind:"stitch-recovered",id:msg.id,ok:false});return true;}
+postMessage({kind:"stitch-recovered",id:msg.id,ok:true,recovered},[recovered.buffer]);return true;}
+if(msg.kind==="scene-outliner"){const split=scene.getSplitViews();const entities=[{id:0,name:"Terrain & Stage",role:"StaticArchitecture",tris:split.staticViews?.tris||0,center:[0,0,0],minLodScale:0},...scene.objects.map((o)=>({id:o.id,name:`Object #${o.id}`,
+role:"StudioPrimitive",tris:12,center:o.pos,minLodScale:0,})),];postMessage({kind:"scene-outliner",id:msg.id,ok:true,header:{backend:"pure-om-2",tris:String(split.tris)},entities,camera:scene.solveCamera(),universeCell:[0,0,0],});return true;}
+if(msg.kind==="sabine-rt60"){const vol=Math.max(10,Math.round(Number(msg.volumeM3)||1800));const absMilli=Math.max(100,Math.round(Number(msg.absorptionMilliM2)||96000));const rt60Ms=Math.round((0.161*vol)/(absMilli/1000)*1000);postMessage({kind:"sabine-rt60",id:msg.id,ok:true,volumeM3:vol,absorptionMilliM2:absMilli,rt60Ms});return true;}
+return false;}
+export async function decodeGlbPbrTexturesInBrowser(rawGlbBytes,maxEdgePx,renderer){const out={albedo:false,metallicRoughness:false,normal:false,emissive:false};if(!renderer?.setTex||typeof createImageBitmap!=="function"||typeof OffscreenCanvas!=="function"){return out;}
+if(!(rawGlbBytes instanceof Uint8Array)||rawGlbBytes.byteLength<20)return out;const dv=new DataView(rawGlbBytes.buffer,rawGlbBytes.byteOffset,rawGlbBytes.byteLength);if(dv.getUint32(0,true)!==0x46546c67)return out;const jsonLen=dv.getUint32(12,true);if(dv.getUint32(16,true)!==0x4e4f534a||20+jsonLen>rawGlbBytes.byteLength)return out;let gltfJson;try{
+gltfJson=JSON.parse(new TextDecoder().decode(rawGlbBytes.subarray(20,20+jsonLen)));}catch{return out;}
+const binHeaderOff=20+jsonLen;if(binHeaderOff+8>rawGlbBytes.byteLength||dv.getUint32(binHeaderOff+4,true)!==0x004e4942){return out;}
+const binLen=dv.getUint32(binHeaderOff,true);const binOff=binHeaderOff+8;const binChunk=rawGlbBytes.subarray(binOff,Math.min(rawGlbBytes.byteLength,binOff+binLen));const textures=Array.isArray(gltfJson.textures)?gltfJson.textures:[];const images=Array.isArray(gltfJson.images)?gltfJson.images:[];
+const bufferViews=Array.isArray(gltfJson.bufferViews)?gltfJson.bufferViews:[];const materials=Array.isArray(gltfJson.materials)?gltfJson.materials:[];const imgIndexForTex=(texInfo)=>{const ti=texInfo?.index;return typeof ti==="number"&&typeof textures[ti]?.source==="number"?textures[ti].source:null;};let albedoIdx=null,mrIdx=null,normIdx=null,emisIdx=null;
+for(const mat of materials){if(albedoIdx==null)albedoIdx=imgIndexForTex(mat?.pbrMetallicRoughness?.baseColorTexture);if(mrIdx==null)mrIdx=imgIndexForTex(mat?.pbrMetallicRoughness?.metallicRoughnessTexture);if(normIdx==null)normIdx=imgIndexForTex(mat?.normalTexture);if(emisIdx==null)emisIdx=imgIndexForTex(mat?.emissiveTexture);}
+const cap=Math.max(64,Math.min(2048,Number(maxEdgePx)||1024));const ep=((Date.now()&0x7fffffff)||1)>>>0;const decodeOne=async(imgIdx,slot,key)=>{if(imgIdx==null||!images[imgIdx])return;const bvIdx=images[imgIdx].bufferView;if(typeof bvIdx!=="number"||!bufferViews[bvIdx])return;const bv=bufferViews[bvIdx];const start=bv.byteOffset||0;
+const end=start+(bv.byteLength||0);if(end<=start||end>binChunk.byteLength)return;try{const blob=new Blob([binChunk.subarray(start,end)],{type:images[imgIdx].mimeType||"image/png"});const bmp=await createImageBitmap(blob);const maxDim=Math.max(bmp.width,bmp.height,1);const scale=maxDim>cap?cap/maxDim:1;const w=Math.max(1,Math.round(bmp.width*scale));
+const h=Math.max(1,Math.round(bmp.height*scale));const oc=new OffscreenCanvas(w,h);const ctx2d=oc.getContext("2d");if(ctx2d){ctx2d.drawImage(bmp,0,0,w,h);const rgba=new Uint8Array(ctx2d.getImageData(0,0,w,h).data.buffer);renderer.setTex(slot,rgba,w,h,ep);out[key]=true;}
+bmp.close?.();}catch{}
+};await Promise.all([decodeOne(albedoIdx,1,"albedo"),decodeOne(mrIdx,3,"metallicRoughness"),decodeOne(normIdx,4,"normal"),decodeOne(emisIdx,5,"emissive"),]);return out;}

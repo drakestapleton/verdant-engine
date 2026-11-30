@@ -54,13 +54,76 @@ fn cs_cull_meshlets(@builtin(global_invocation_id) gid: vec3<u32>) {
 }
 `;
 
-const WGSL_UHD_PBR = `
+const WGSL_SKY_DOME = `
 struct UhdSceneUniforms {
   mvp: mat4x4<f32>,
+  inv_mvp: mat4x4<f32>,
   eye_time: vec4<f32>,
   sun_cas: vec4<f32>,
   sky_flags: vec4<f32>,
   pbr_flags: vec4<f32>,
+  fog_pad: vec4<f32>,
+};
+struct SkyVsOut {
+  @builtin(position) pos: vec4<f32>,
+  @location(0) ndc: vec2<f32>,
+};
+@group(0) @binding(0) var<uniform> u_scene: UhdSceneUniforms;
+@group(0) @binding(1) var u_sampler: sampler;
+@group(0) @binding(2) var u_albedo_tex: texture_2d<f32>;
+@group(0) @binding(3) var u_mr_tex: texture_2d<f32>;
+@group(0) @binding(4) var u_normal_tex: texture_2d<f32>;
+@group(0) @binding(5) var u_emissive_tex: texture_2d<f32>;
+@group(0) @binding(6) var u_env_tex: texture_2d<f32>;
+
+fn aces_sky(x: vec3<f32>) -> vec3<f32> {
+  return clamp((x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14), vec3<f32>(0.0), vec3<f32>(1.0));
+}
+
+@vertex fn vs_sky(@builtin(vertex_index) vid: u32) -> SkyVsOut {
+  var out: SkyVsOut;
+  let x = f32((vid & 1u) << 2u) - 1.0;
+  let y = f32((vid & 2u) << 1u) - 1.0;
+  out.pos = vec4<f32>(x, y, 0.9999, 1.0);
+  out.ndc = vec2<f32>(x, y);
+  return out;
+}
+
+@fragment fn fs_sky(in: SkyVsOut) -> @location(0) vec4<f32> {
+  let far_h = u_scene.inv_mvp * vec4<f32>(in.ndc, 1.0, 1.0);
+  let world_far = far_h.xyz / max(abs(far_h.w), 0.0001) * sign(far_h.w);
+  let rd = normalize(world_far - u_scene.eye_time.xyz);
+  let has_env = u_scene.pbr_flags.w > 0.5;
+  let u = atan2(rd.z, rd.x) * 0.15915494 + 0.5;
+  let v = 0.5 - asin(clamp(rd.y, -1.0, 1.0)) * 0.31830989;
+  let env_c = pow(max(textureSample(u_env_tex, u_sampler, vec2<f32>(u, v)).rgb, vec3<f32>(0.001)), vec3<f32>(2.2)) * 1.15;
+
+  let h = clamp(rd.y, -0.25, 1.0);
+  let zenith = pow(max(u_scene.sky_flags.xyz, vec3<f32>(0.03)), vec3<f32>(1.5)) * vec3<f32>(0.85, 1.05, 1.38) + vec3<f32>(0.015, 0.04, 0.09);
+  let horizon = pow(max(u_scene.fog_pad.xyz, vec3<f32>(0.04)), vec3<f32>(1.5)) * vec3<f32>(1.22, 1.18, 1.12) + vec3<f32>(0.05, 0.055, 0.05);
+  var proc_c = mix(horizon, zenith, pow(clamp(h, 0.0, 1.0), 0.52));
+  if (h < 0.0) {
+    proc_c = mix(horizon, zenith * 0.35, clamp(-h * 3.2, 0.0, 1.0));
+  }
+  let sun_dir = normalize(u_scene.sun_cas.xyz);
+  let mu = max(dot(rd, sun_dir), 0.0);
+  proc_c = proc_c + vec3<f32>(1.05, 0.80, 0.46) * pow(mu, 9.0) * 0.34 + vec3<f32>(2.2, 1.9, 1.45) * smoothstep(0.9984, 0.9997, mu);
+
+  let hdr = select(proc_c, env_c, has_env);
+  let ldr = pow(aces_sky(max(hdr, vec3<f32>(0.0)) * 1.06), vec3<f32>(1.0 / 2.2));
+  return vec4<f32>(ldr, 1.0);
+}
+`;
+
+const WGSL_UHD_PBR = `
+struct UhdSceneUniforms {
+  mvp: mat4x4<f32>,
+  inv_mvp: mat4x4<f32>,
+  eye_time: vec4<f32>,
+  sun_cas: vec4<f32>,
+  sky_flags: vec4<f32>,
+  pbr_flags: vec4<f32>,
+  fog_pad: vec4<f32>,
 };
 struct VsIn {
   @location(0) pos: vec3<f32>,
@@ -134,13 +197,34 @@ fn sample_equirect_env(dir: vec3<f32>) -> vec3<f32> {
   let n = select(n_base, n_mapped, has_norm);
 
   let h = normalize(l + v);
-  let base_col = select(in.vert_col, tex_albedo, use_tex);
-  let albedo = pow(max(base_col, vec3<f32>(0.02)), vec3<f32>(2.2));
-  let rough = select(0.55, clamp(tex_mr.g, 0.08, 0.98), has_mr);
-  let metal = select(0.08, clamp(tex_mr.b, 0.0, 1.0), has_mr);
-  let ndl = max(dot(n, l), 0.0);
-  let ndv = max(dot(n, v), 0.001);
-  let ndh = max(dot(n, h), 0.0);
+  let mat_class = floor(in.vert_col.r);
+  let raw_vc = vec3<f32>(in.vert_col.r - mat_class, in.vert_col.g, in.vert_col.b);
+  let is_water = !use_tex && mat_class > 0.5 && mat_class < 1.5;
+  let is_metal = !use_tex && mat_class > 1.5 && mat_class < 2.5;
+  let is_emissive = !use_tex && mat_class > 2.5;
+
+  // Animated water wave normal perturbation with smooth distance fade (zero horizon moire):
+  let dist = length(u_scene.eye_time.xyz - in.world_pos);
+  var n_eff = n;
+  let t = u_scene.eye_time.w;
+  if (is_water) {
+    let w_fade = 1.0 - smoothstep(18.0, 90.0, dist);
+    let w1 = sin(in.world_pos.x * 2.8 + t * 2.2) * cos(in.world_pos.z * 2.5 - t * 1.7);
+    let w2 = sin((in.world_pos.x + in.world_pos.z) * 4.9 - t * 2.9) * 0.5;
+    n_eff = normalize(n + vec3<f32>((w1 + w2) * 0.044 * w_fade, 0.0, (w1 - w2) * 0.044 * w_fade));
+  }
+
+  let base_col = select(raw_vc, tex_albedo, use_tex);
+  let g_hash = fract(sin(dot(floor(in.world_pos * 5.0), vec3<f32>(12.9898, 78.233, 37.719))) * 43758.5453);
+  let grain_fade = select((1.0 - smoothstep(16.0, 34.0, dist)) * 0.06, 0.0, is_water || is_emissive || use_tex);
+  let albedo = pow(max(base_col, vec3<f32>(0.02)), vec3<f32>(2.1)) * (1.0 + (g_hash - 0.5) * grain_fade);
+  let proc_rough = select(select(0.62, 0.26, is_metal), 0.06, is_water);
+  let proc_metal = select(select(0.05, 0.76, is_metal), 0.04, is_water);
+  let rough = select(proc_rough, clamp(tex_mr.g, 0.08, 0.98), has_mr);
+  let metal = select(proc_metal, clamp(tex_mr.b, 0.0, 1.0), has_mr);
+  let ndl = max(dot(n_eff, l), 0.0);
+  let ndv = max(dot(n_eff, v), 0.001);
+  let ndh = max(dot(n_eff, h), 0.0);
   let a = rough * rough;
   let a2 = a * a;
   let denom = ndh * ndh * (a2 - 1.0) + 1.0;
@@ -149,16 +233,26 @@ fn sample_equirect_env(dir: vec3<f32>) -> vec3<f32> {
   let fresnel = f0 + (vec3<f32>(1.0) - f0) * pow(1.0 - ndv, 5.0);
   let spec = (d_ggx * fresnel) / max(4.0 * ndv * ndl + 0.001, 0.001);
   let kd = (vec3<f32>(1.0) - fresnel) * (1.0 - metal);
-  let direct = (kd * albedo / 3.14159265 + spec) * vec3<f32>(2.6, 2.4, 2.05) * ndl;
-  let r_dir = reflect(-v, n);
+  let sun_rad = vec3<f32>(2.68, 2.44, 2.04);
+  let direct = (kd * albedo / 3.14159265 + spec) * sun_rad * ndl;
+  let r_dir = reflect(-v, n_eff);
   let env_refl = sample_equirect_env(r_dir);
-  let env_diff = sample_equirect_env(n);
-  let hemi = mix(vec3<f32>(0.08, 0.08, 0.09), u_scene.sky_flags.xyz + vec3<f32>(0.12), 0.5 + 0.5 * n.y);
+  let env_diff = sample_equirect_env(n_eff);
+  let sky_lin = pow(max(u_scene.sky_flags.xyz, vec3<f32>(0.04)), vec3<f32>(1.5)) * 1.35 + vec3<f32>(0.08, 0.12, 0.18);
+  let fog_lin = pow(max(u_scene.fog_pad.xyz, vec3<f32>(0.04)), vec3<f32>(1.5)) * 1.15 + vec3<f32>(0.05);
+  let hemi = mix(vec3<f32>(0.10, 0.09, 0.08), sky_lin, 0.5 + 0.5 * n_eff.y);
   let amb_diff = select(hemi, env_diff * 0.85, has_env);
-  let amb_spec = select(hemi, env_refl * 1.15, has_env);
-  let emissive = select(vec3<f32>(0.0), pow(max(tex_em, vec3<f32>(0.0)), vec3<f32>(2.2)) * 1.6, has_emis);
-  let hdr = direct + kd * albedo * amb_diff + fresnel * amb_spec * (1.0 - rough * 0.65) + emissive;
-  let ldr = pow(aces_filmic(hdr * 1.06), vec3<f32>(1.0 / 2.2));
+  let amb_spec = select(mix(fog_lin, sky_lin, clamp(r_dir.y * 0.5 + 0.5, 0.0, 1.0)), env_refl * 1.15, has_env);
+  let tex_emissive = select(vec3<f32>(0.0), pow(max(tex_em, vec3<f32>(0.0)), vec3<f32>(2.2)) * 1.6, has_emis);
+  let proc_emissive = select(vec3<f32>(0.0), albedo * 0.92, is_emissive);
+  var hdr = direct + kd * albedo * amb_diff + fresnel * amb_spec * (1.0 - rough * 0.65) + tex_emissive + proc_emissive;
+  if (is_water) {
+    let w_fres = clamp(0.18 + 0.78 * pow(1.0 - ndv, 4.0), 0.0, 0.95);
+    hdr = mix(albedo * (hemi + vec3<f32>(0.42)), sky_lin + sun_rad * pow(ndh, 110.0) * 1.25, w_fres);
+  }
+  let fog_amt = select(clamp(1.0 - exp(-dist * 0.0115), 0.0, 0.78), 0.0, use_tex);
+  let fogged = mix(hdr, fog_lin, fog_amt);
+  let ldr = pow(aces_filmic(fogged * 1.06), vec3<f32>(1.0 / 2.2));
   return vec4<f32>(ldr, 1.0);
 }
 `;
@@ -196,6 +290,38 @@ struct CasVsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32>,
 }
 `;
 
+function mat4Invert(m) {
+  const out = new Float32Array(16);
+  const a00 = m[0], a01 = m[1], a02 = m[2], a03 = m[3];
+  const a10 = m[4], a11 = m[5], a12 = m[6], a13 = m[7];
+  const a20 = m[8], a21 = m[9], a22 = m[10], a23 = m[11];
+  const a30 = m[12], a31 = m[13], a32 = m[14], a33 = m[15];
+  const b00 = a00 * a11 - a01 * a10, b01 = a00 * a12 - a02 * a10, b02 = a00 * a13 - a03 * a10;
+  const b03 = a01 * a12 - a02 * a11, b04 = a01 * a13 - a03 * a11, b05 = a02 * a13 - a03 * a12;
+  const b06 = a20 * a31 - a21 * a30, b07 = a20 * a32 - a22 * a30, b08 = a20 * a33 - a23 * a30;
+  const b09 = a21 * a32 - a22 * a31, b10 = a21 * a33 - a23 * a31, b11 = a22 * a33 - a23 * a32;
+  let det = b00 * b11 - b01 * b10 + b02 * b09 + b03 * b08 - b04 * b07 + b05 * b06;
+  if (Math.abs(det) < 1e-10) { out[0] = out[5] = out[10] = out[15] = 1; return out; }
+  det = 1 / det;
+  out[0] = (a11 * b11 - a12 * b10 + a13 * b09) * det;
+  out[1] = (a02 * b10 - a01 * b11 - a03 * b09) * det;
+  out[2] = (a31 * b05 - a32 * b04 + a33 * b03) * det;
+  out[3] = (a22 * b04 - a21 * b05 - a23 * b03) * det;
+  out[4] = (a12 * b08 - a10 * b11 - a13 * b07) * det;
+  out[5] = (a00 * b11 - a02 * b08 + a03 * b07) * det;
+  out[6] = (a32 * b02 - a30 * b05 - a33 * b01) * det;
+  out[7] = (a20 * b05 - a22 * b02 + a23 * b01) * det;
+  out[8] = (a10 * b10 - a11 * b08 + a13 * b06) * det;
+  out[9] = (a01 * b08 - a00 * b10 - a03 * b06) * det;
+  out[10] = (a30 * b04 - a31 * b02 + a33 * b00) * det;
+  out[11] = (a21 * b02 - a20 * b04 - a23 * b00) * det;
+  out[12] = (a11 * b07 - a10 * b09 - a12 * b06) * det;
+  out[13] = (a00 * b09 - a01 * b07 + a02 * b06) * det;
+  out[14] = (a31 * b01 - a30 * b03 - a32 * b00) * det;
+  out[15] = (a20 * b03 - a21 * b01 + a22 * b00) * det;
+  return out;
+}
+
 export async function probeWebGpuHardware() {
   if (typeof navigator === "undefined" || !navigator.gpu) return null;
   try {
@@ -226,9 +352,31 @@ export async function createWebGpuRenderer(canvas) {
       compute: { module: device.createShaderModule({ code: WGSL_MESHLET_CULL }), entryPoint: "cs_cull_meshlets" },
     });
 
+    const sceneBindGroupLayout = device.createBindGroupLayout({
+      entries: [
+        { binding: 0, visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT, buffer: { type: "uniform" } },
+        { binding: 1, visibility: GPUShaderStage.FRAGMENT, sampler: { type: "filtering" } },
+        { binding: 2, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: "float" } },
+        { binding: 3, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: "float" } },
+        { binding: 4, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: "float" } },
+        { binding: 5, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: "float" } },
+        { binding: 6, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: "float" } },
+      ],
+    });
+    const scenePipelineLayout = device.createPipelineLayout({ bindGroupLayouts: [sceneBindGroupLayout] });
+
+    const skyShader = device.createShaderModule({ code: WGSL_SKY_DOME });
+    const skyPipeline = device.createRenderPipeline({
+      layout: scenePipelineLayout,
+      vertex: { module: skyShader, entryPoint: "vs_sky" },
+      fragment: { module: skyShader, entryPoint: "fs_sky", targets: [{ format }] },
+      primitive: { topology: "triangle-list", cullMode: "none" },
+      depthStencil: { format: "depth24plus", depthWriteEnabled: false, depthCompare: "always" },
+    });
+
     const pbrShader = device.createShaderModule({ code: WGSL_UHD_PBR });
     const pbrPipeline = device.createRenderPipeline({
-      layout: "auto",
+      layout: scenePipelineLayout,
       vertex: {
         module: pbrShader,
         entryPoint: "vs_uhd_pbr",
@@ -252,11 +400,12 @@ export async function createWebGpuRenderer(canvas) {
       primitive: { topology: "triangle-list", cullMode: "none" },
     });
 
-    const uBuf = device.createBuffer({ size: 128, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
+    const uBuf = device.createBuffer({ size: 208, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
     const casUBuf = device.createBuffer({ size: 16, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
     const sampler = device.createSampler({
       magFilter: "linear",
       minFilter: "linear",
+      mipmapFilter: "linear",
       addressModeU: "repeat",
       addressModeV: "repeat",
       maxAnisotropy: 8,
@@ -281,7 +430,7 @@ export async function createWebGpuRenderer(canvas) {
     let bindGroup = null;
     const rebuildBindGroup = () => {
       bindGroup = device.createBindGroup({
-        layout: pbrPipeline.getBindGroupLayout(0),
+        layout: sceneBindGroupLayout,
         entries: [
           { binding: 0, resource: { buffer: uBuf } },
           { binding: 1, resource: sampler },
@@ -354,7 +503,7 @@ export async function createWebGpuRenderer(canvas) {
       slot.idxCount = v.idx.length;
     };
 
-    const uData = new Float32Array(32);
+    const uData = new Float32Array(52);
     const casData = new Float32Array(4);
     const noop = () => {};
 
@@ -440,12 +589,15 @@ export async function createWebGpuRenderer(canvas) {
         const rw = useCas ? Math.max(16, Math.round((w * rScale) / 16) * 16) : w;
         const rh = useCas ? Math.max(16, Math.round((h * rScale) / 16) * 16) : h;
         ensureTargets(rw, rh, useCas);
-        const sky = lodSpec?.sky ?? [0.08, 0.1, 0.14];
+        const sky = lodSpec?.sky ?? [0.16, 0.24, 0.38];
+        const fog = lodSpec?.fog ?? [sky[0] * 1.18, sky[1] * 1.18, sky[2] * 1.18];
         uData.set(mvp, 0);
-        uData[16] = eye[0]; uData[17] = eye[1]; uData[18] = eye[2]; uData[19] = timeSec || 0;
-        uData[20] = 0.54; uData[21] = 0.78; uData[22] = 0.31; uData[23] = useCas ? casSharp : 0.15;
-        uData[24] = sky[0]; uData[25] = sky[1]; uData[26] = sky[2]; uData[27] = hasTex;
-        uData[28] = hasMr; uData[29] = hasNorm; uData[30] = hasEmis; uData[31] = hasEnv;
+        uData.set(mat4Invert(mvp), 16);
+        uData[32] = eye[0]; uData[33] = eye[1]; uData[34] = eye[2]; uData[35] = timeSec || 0;
+        uData[36] = 0.54; uData[37] = 0.78; uData[38] = 0.31; uData[39] = useCas ? casSharp : 0.15;
+        uData[40] = sky[0]; uData[41] = sky[1]; uData[42] = sky[2]; uData[43] = hasTex;
+        uData[44] = hasMr; uData[45] = hasNorm; uData[46] = hasEmis; uData[47] = hasEnv;
+        uData[48] = fog[0]; uData[49] = fog[1]; uData[50] = fog[2]; uData[51] = 0;
         device.queue.writeBuffer(uBuf, 0, uData);
 
         const enc = device.createCommandEncoder();
@@ -459,6 +611,9 @@ export async function createWebGpuRenderer(canvas) {
           }],
           depthStencilAttachment: { view: depthTex.createView(), depthClearValue: 1, depthLoadOp: "clear", depthStoreOp: "store" },
         });
+        pass.setPipeline(skyPipeline);
+        pass.setBindGroup(0, bindGroup);
+        pass.draw(3);
         pass.setPipeline(pbrPipeline);
         pass.setBindGroup(0, bindGroup);
         for (const slot of [sMesh, dMesh]) {

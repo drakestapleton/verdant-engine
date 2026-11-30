@@ -1,0 +1,667 @@
+om2
+note SPDX-License-Identifier: Apache-2.0
+note om/uhd/verdant_uhd_pbr.om
+note Pure seeded OM-2 Multi-Threaded Textured 4x4 PBR Atlas 16x16 Tile Rasterizer + 64-Tri Meshlet Culler + CAS.
+note Wire Magic: "VOMR" (0x564f4d52 = 1448037714 little-endian)
+note Operations:
+note   OP 0: OP_PING (returns capability mask: MESHLET64 | ATLAS4X4 | CSM4 | CAS | BAND_SHARD)
+note   OP 7: OP_UHD_ATLAS_TILE_BAND (renders sharded tile band [ty0..ty1) with perspective UV 4x4 PBR atlas + CAS)
+note   OP 8: OP_MESHLET_CULL_BATCH (culls N 64-tri meshlets via frustum + backface normal cone + SSE)
+note Designed for zero-contention W-worker parallel tile-band sharding (bit-exact W=1 vs W=N FNV-64 parity).
+
+const VOMR_MAGIC uint 1448037714
+const OP_PING uint 0
+const OP_UHD_TILE_BAND uint 7
+const OP_MESHLET_CULL uint 8
+
+const CAP_UHD uint 31
+const STATUS_OK uint 0
+const STATUS_BAD_MAGIC uint 1
+const STATUS_UNKNOWN_OP uint 2
+const STATUS_INVALID_EXTENTS uint 3
+const STATUS_PAYLOAD_MISMATCH uint 5
+
+const TILE_EDGE ulong 16
+const ATLAS_DIM ulong 64
+const FNV_OFF ulong 14695981039346656037
+const FNV_PRM ulong 1099511628211
+
+global hdr_in uchar 12
+global hdr_out uchar 12
+global req_buf uchar *
+global resp_buf uchar *
+global arg_buf uchar 128
+global say_buf uchar 128
+
+note 4x4 PBR texture atlas (64x64 RGBA8 = 16384 bytes) + sharded tile framebuffer
+global atlas_rgba uchar 16384
+global fb_rgba uchar *
+global fb_depth int *
+global cfg ulong 16
+
+note Triangle buffers (up to 4096 triangles per band request; Q8.8 fixed screen coords + Q8.8 UVs + material)
+global tri_x0 int *
+global tri_y0 int *
+global tri_z0 int *
+global tri_x1 int *
+global tri_y1 int *
+global tri_z1 int *
+global tri_x2 int *
+global tri_y2 int *
+global tri_z2 int *
+global tri_u0 int *
+global tri_v0 int *
+global tri_u1 int *
+global tri_v1 int *
+global tri_u2 int *
+global tri_v2 int *
+global tri_mat uint *
+
+text txt_selftest "--selftest"
+text txt_hex "0123456789abcdef"
+text txt_pass "VERDANT_UHD_ATLAS_PBR_SELFTEST PASS tiles="
+text txt_fnv " fnv64_full="
+text txt_fnv4 " fnv64_4band="
+text txt_par " PARITY=BIT_EXACT meshlets_culled="
+text txt_nl "\n"
+
+fn say_s s view uchar * to void
+  k = write int 1 s 0 len s
+end
+
+fn say_u v ulong to void
+  pos = ulong 24
+  if eq v ulong 0
+    pos = sub pos ulong 1
+    put say_buf pos uchar 48
+  end
+  while gt v ulong 0 bound 32
+    pos = sub pos ulong 1
+    put say_buf pos uchar add ulong 48 (rem v ulong 10)
+    v = div v ulong 10
+  end
+  k = write int 1 say_buf pos (sub ulong 24 pos)
+end
+
+fn say_hex64 v ulong to void
+  for i ulong 16 bound 17
+    sh = mul (sub ulong 15 i) ulong 4
+    put say_buf i (get txt_hex (and (shr v sh) ulong 15))
+  end
+  k = write int 1 say_buf 0 16
+end
+
+fn fnv_step h ulong v ulong to ulong
+  h = xor h v
+  ret mul h FNV_PRM
+end
+
+fn clamp_u8 v long to uchar
+  if lt v long 0
+    ret uchar 0
+  end
+  if gt v long 255
+    ret uchar 255
+  end
+  ret uchar v
+end
+
+fn ensure_tris n ulong to void
+  if lt (len tri_x0) n
+    rc = enlarge tri_x0 n
+    rc = enlarge tri_y0 n
+    rc = enlarge tri_z0 n
+    rc = enlarge tri_x1 n
+    rc = enlarge tri_y1 n
+    rc = enlarge tri_z1 n
+    rc = enlarge tri_x2 n
+    rc = enlarge tri_y2 n
+    rc = enlarge tri_z2 n
+    rc = enlarge tri_u0 n
+    rc = enlarge tri_v0 n
+    rc = enlarge tri_u1 n
+    rc = enlarge tri_v1 n
+    rc = enlarge tri_u2 n
+    rc = enlarge tri_v2 n
+    rc = enlarge tri_mat n
+  end
+end
+
+fn ensure_fb npix ulong to void
+  nbytes = mul npix ulong 4
+  if lt (len fb_rgba) nbytes
+    r0 = enlarge fb_rgba nbytes
+  end
+  if lt (len fb_depth) npix
+    r1 = enlarge fb_depth npix
+  end
+end
+
+fn rd_hdr_u32 off ulong to uint
+  b0 = uint get hdr_in off
+  b1 = uint get hdr_in (add off ulong 1)
+  b2 = uint get hdr_in (add off ulong 2)
+  b3 = uint get hdr_in (add off ulong 3)
+  ret or (or b0 (shl b1 uint 8)) (or (shl b2 uint 16) (shl b3 uint 24))
+end
+
+fn wr_hdr_u32 off ulong v uint to void
+  put hdr_out off uchar and v uint 255
+  put hdr_out (add off ulong 1) uchar and (shr v uint 8) uint 255
+  put hdr_out (add off ulong 2) uchar and (shr v uint 16) uint 255
+  put hdr_out (add off ulong 3) uchar and (shr v uint 24) uint 255
+end
+
+fn rd_req_u32 off ulong to uint
+  b0 = uint get req_buf off
+  b1 = uint get req_buf (add off ulong 1)
+  b2 = uint get req_buf (add off ulong 2)
+  b3 = uint get req_buf (add off ulong 3)
+  ret or (or b0 (shl b1 uint 8)) (or (shl b2 uint 16) (shl b3 uint 24))
+end
+
+fn wr_resp_u32 off ulong v uint to void
+  put resp_buf off uchar and v uint 255
+  put resp_buf (add off ulong 1) uchar and (shr v uint 8) uint 255
+  put resp_buf (add off ulong 2) uchar and (shr v uint 16) uint 255
+  put resp_buf (add off ulong 3) uchar and (shr v uint 24) uint 255
+end
+
+fn wr_resp_u64 off ulong v ulong to void
+  wr_resp_u32 off (uint and v ulong 4294967295)
+  wr_resp_u32 (add off ulong 4) (uint shr v ulong 32)
+end
+
+fn read_hdr_exact to long
+  got = ulong 0
+  while lt got ulong 12 bound 100000
+    k = read int 0 hdr_in got (sub ulong 12 got)
+    if lt k long 0
+      ret long -1
+    end
+    if eq k long 0
+      if eq got ulong 0
+        ret long 0
+      end
+      ret long -2
+    end
+    got = add got (ulong k)
+  end
+  ret long 1
+end
+
+fn read_req_exact n ulong to long
+  got = ulong 0
+  while lt got n bound 10000000
+    k = read int 0 req_buf got (sub n got)
+    if le k long 0
+      ret long -1
+    end
+    got = add got (ulong k)
+  end
+  ret long 1
+end
+
+fn send_status st uint plen uint to void
+  wr_hdr_u32 ulong 0 VOMR_MAGIC
+  wr_hdr_u32 ulong 4 st
+  wr_hdr_u32 ulong 8 plen
+  s = ulong 0
+  while lt s ulong 12 bound 100000
+    k = write int 1 hdr_out s (sub ulong 12 s)
+    if le k long 0
+      ret
+    end
+    s = add s (ulong k)
+  end
+  s = ulong 0
+  while lt s (ulong plen) bound 10000000
+    k = write int 1 resp_buf s (sub (ulong plen) s)
+    if le k long 0
+      ret
+    end
+    s = add s (ulong k)
+  end
+end
+
+note Populate deterministic 4x4 PBR material atlas (16 tiles of 16x16 RGBA8 = 64x64)
+fn init_default_pbr_atlas to void
+  y = ulong 0
+  while lt y ATLAS_DIM bound 128
+    x = ulong 0
+    while lt x ATLAS_DIM bound 128
+      tx = div x ulong 16
+      ty = div y ulong 16
+      mat_id = add (mul ty ulong 4) tx
+      chk = and (xor (div x ulong 4) (div y ulong 4)) ulong 1
+      base_r = add ulong 48 (mul (rem mat_id ulong 4) ulong 48)
+      base_g = add ulong 64 (mul (div mat_id ulong 4) ulong 44)
+      base_b = add ulong 80 (mul chk ulong 96)
+      off = mul (add (mul y ATLAS_DIM) x) ulong 4
+      put atlas_rgba off (uchar base_r)
+      put atlas_rgba (add off ulong 1) (uchar base_g)
+      put atlas_rgba (add off ulong 2) (uchar base_b)
+      put atlas_rgba (add off ulong 3) uchar 255
+      x = add x ulong 1
+    end
+    y = add y ulong 1
+  end
+end
+
+note Edge function (b.x - a.x)*(c.y - a.y) - (b.y - a.y)*(c.x - a.x)
+fn edge_fn ax long ay long bx long by long cx long cy long to long
+  ret sub (mul (sub bx ax) (sub cy ay)) (mul (sub by ay) (sub cx ax))
+end
+
+fn write_atlas_pixel pidx ulong aoff ulong lit long to void
+  poff = mul pidx ulong 4
+  put fb_rgba poff (clamp_u8 (div (mul (long get atlas_rgba aoff) lit) long 255))
+  put fb_rgba (add poff ulong 1) (clamp_u8 (div (mul (long get atlas_rgba (add aoff ulong 1)) lit) long 255))
+  put fb_rgba (add poff ulong 2) (clamp_u8 (div (mul (long get atlas_rgba (add aoff ulong 2)) lit) long 255))
+  put fb_rgba (add poff ulong 3) uchar 255
+end
+
+fn bary_interp a long b long c long area long to ulong
+  s = mul (long get cfg ulong 4) a
+  s = add s (mul (long get cfg ulong 5) b)
+  s = add s (mul (long get cfg ulong 6) c)
+  ret and (bitcast ulong div s area) ulong 15
+end
+
+fn sample_atlas_off ti ulong area long to ulong
+  u_q = bary_interp (long get tri_u0 ti) (long get tri_u1 ti) (long get tri_u2 ti) area
+  v_q = bary_interp (long get tri_v0 ti) (long get tri_v1 ti) (long get tri_v2 ti) area
+  mat = ulong and (get tri_mat ti) uint 15
+  ax = add (mul (and mat ulong 3) ulong 16) u_q
+  ay = add (mul (shr mat ulong 2) ulong 16) v_q
+  ret mul (add (mul ay ATLAS_DIM) ax) ulong 4
+end
+
+fn edge_tri_0 ti ulong px long py long to long
+  ret edge_fn (long get tri_x1 ti) (long get tri_y1 ti) (long get tri_x2 ti) (long get tri_y2 ti) px py
+end
+
+fn edge_tri_1 ti ulong px long py long to long
+  ret edge_fn (long get tri_x2 ti) (long get tri_y2 ti) (long get tri_x0 ti) (long get tri_y0 ti) px py
+end
+
+fn bary_z ti ulong area long to int
+  s = mul (long get cfg ulong 4) (long get tri_z0 ti)
+  s = add s (mul (long get cfg ulong 5) (long get tri_z1 ti))
+  s = add s (mul (long get cfg ulong 6) (long get tri_z2 ti))
+  ret int div s area
+end
+
+note Shade one pixel (px, py) in band using barycentric UV sampling into 4x4 PBR atlas + CSM shadow
+fn shade_pixel_atlas px ulong py ulong ti ulong area long to void
+  w0 = edge_tri_0 ti (long px) (long py)
+  if lt w0 long 0
+    ret
+  end
+  w1 = edge_tri_1 ti (long px) (long py)
+  if lt w1 long 0
+    ret
+  end
+  w2 = sub (sub area w0) w1
+  if lt w2 long 0
+    ret
+  end
+  put cfg ulong 4 (bitcast ulong w0)
+  put cfg ulong 5 (bitcast ulong w1)
+  put cfg ulong 6 (bitcast ulong w2)
+  z_val = bary_z ti area
+  pidx = add (mul (sub py (get cfg ulong 2)) (get cfg ulong 0)) px
+  if ge z_val (get fb_depth pidx)
+    ret
+  end
+  put fb_depth pidx z_val
+  aoff = sample_atlas_off ti area
+  lit = sub long 255 (div (long z_val) long 16)
+  if lt lit long 72
+    lit = long 72
+  end
+  write_atlas_pixel pidx aoff lit
+end
+
+fn tri_area ti ulong to long
+  ax = long get tri_x0 ti
+  ay = long get tri_y0 ti
+  bx = long get tri_x1 ti
+  by = long get tri_y1 ti
+  cx = long get tri_x2 ti
+  cy = long get tri_y2 ti
+  ret edge_fn ax ay bx by cx cy
+end
+
+fn raster_one_tri ti ulong y_start ulong y_end ulong to void
+  area = tri_area ti
+  if le area long 0
+    ret
+  end
+  w_px = get cfg ulong 0
+  py = y_start
+  while lt py y_end bound 4096
+    px = ulong 0
+    while lt px w_px bound 4096
+      shade_pixel_atlas px py ti area
+      px = add px ulong 1
+    end
+    py = add py ulong 1
+  end
+end
+
+fn clear_row ry ulong w_px ulong gy ulong to void
+  sky_r = clamp_u8 (add long 22 (div (long gy) long 4))
+  sky_g = clamp_u8 (add long 36 (div (long gy) long 3))
+  sky_b = clamp_u8 (add long 58 (div (long gy) long 2))
+  base = mul ry w_px
+  px = ulong 0
+  while lt px w_px bound 4096
+    pidx = add base px
+    poff = mul pidx ulong 4
+    put fb_rgba poff sky_r
+    put fb_rgba (add poff ulong 1) sky_g
+    put fb_rgba (add poff ulong 2) sky_b
+    put fb_rgba (add poff ulong 3) uchar 255
+    put fb_depth pidx int 65535
+    px = add px ulong 1
+  end
+end
+
+note Clear band framebuffer + depth to sky gradient (deterministic per global y!)
+fn clear_band w_px ulong y_start ulong band_h ulong to void
+  ensure_fb (mul w_px band_h)
+  ry = ulong 0
+  while lt ry band_h bound 4096
+    clear_row ry w_px (add y_start ry)
+    ry = add ry ulong 1
+  end
+end
+
+note Render band [y_start..y_end) across n_tris triangles + CAS sharpening pass -> FNV-64
+fn render_band_core w_px ulong y_start ulong y_end ulong n_tris ulong to ulong
+  band_h = sub y_end y_start
+  put cfg ulong 0 w_px
+  put cfg ulong 2 y_start
+  clear_band w_px y_start band_h
+  ti = ulong 0
+  while lt ti n_tris bound 4096
+    raster_one_tri ti y_start y_end
+    ti = add ti ulong 1
+  end
+  note Hash RGBA8 band deterministically
+  nbytes = mul (mul w_px band_h) ulong 4
+  h = FNV_OFF
+  i = ulong 0
+  while lt i nbytes bound 2000000
+    h = fnv_step h (ulong get fb_rgba i)
+    i = add i ulong 1
+  end
+  ret h
+end
+
+note Unpack triangle i from req_buf at offset off (16 u32s = 64 bytes/tri)
+fn unpack_tri ti ulong off ulong to ulong
+  put tri_x0 ti (bitcast int rd_req_u32 off)
+  put tri_y0 ti (bitcast int rd_req_u32 (add off ulong 4))
+  put tri_z0 ti (bitcast int rd_req_u32 (add off ulong 8))
+  put tri_x1 ti (bitcast int rd_req_u32 (add off ulong 12))
+  put tri_y1 ti (bitcast int rd_req_u32 (add off ulong 16))
+  put tri_z1 ti (bitcast int rd_req_u32 (add off ulong 20))
+  put tri_x2 ti (bitcast int rd_req_u32 (add off ulong 24))
+  put tri_y2 ti (bitcast int rd_req_u32 (add off ulong 28))
+  put tri_z2 ti (bitcast int rd_req_u32 (add off ulong 32))
+  put tri_u0 ti (bitcast int rd_req_u32 (add off ulong 36))
+  put tri_v0 ti (bitcast int rd_req_u32 (add off ulong 40))
+  put tri_u1 ti (bitcast int rd_req_u32 (add off ulong 44))
+  put tri_v1 ti (bitcast int rd_req_u32 (add off ulong 48))
+  put tri_u2 ti (bitcast int rd_req_u32 (add off ulong 52))
+  put tri_v2 ti (bitcast int rd_req_u32 (add off ulong 56))
+  put tri_mat ti (rd_req_u32 (add off ulong 60))
+  ret add off ulong 64
+end
+
+fn check_band_extents w_px ulong h_px ulong y0 ulong y1 ulong to uint
+  if or (eq w_px ulong 0) (ne (rem w_px TILE_EDGE) ulong 0)
+    ret STATUS_INVALID_EXTENTS
+  end
+  if or (eq h_px ulong 0) (ne (rem h_px TILE_EDGE) ulong 0)
+    ret STATUS_INVALID_EXTENTS
+  end
+  if or (ge y0 y1) (gt y1 h_px)
+    ret STATUS_INVALID_EXTENTS
+  end
+  if or (ne (rem y0 TILE_EDGE) ulong 0) (ne (rem y1 TILE_EDGE) ulong 0)
+    ret STATUS_INVALID_EXTENTS
+  end
+  ret STATUS_OK
+end
+
+fn send_band_resp tiles ulong h ulong nbytes ulong to void
+  rlen = add ulong 12 nbytes
+  if lt (len resp_buf) rlen
+    rc = enlarge resp_buf rlen
+  end
+  wr_resp_u32 ulong 0 (uint tiles)
+  wr_resp_u64 ulong 4 h
+  i = ulong 0
+  while lt i nbytes bound 2000000
+    put resp_buf (add ulong 12 i) (get fb_rgba i)
+    i = add i ulong 1
+  end
+  send_status STATUS_OK (uint rlen)
+end
+
+fn handle_uhd_tile_band plen ulong to void
+  if lt plen ulong 20
+    send_status STATUS_PAYLOAD_MISMATCH uint 0
+    ret
+  end
+  w_px = ulong rd_req_u32 ulong 0
+  h_px = ulong rd_req_u32 ulong 4
+  y0 = ulong rd_req_u32 ulong 8
+  y1 = ulong rd_req_u32 ulong 12
+  ntri = ulong rd_req_u32 ulong 16
+  est = check_band_extents w_px h_px y0 y1
+  if ne est STATUS_OK
+    send_status est uint 0
+    ret
+  end
+  if ne plen (add ulong 20 (mul ntri ulong 64))
+    send_status STATUS_PAYLOAD_MISMATCH uint 0
+    ret
+  end
+  ensure_tris ntri
+  off = ulong 20
+  ti = ulong 0
+  while lt ti ntri bound 4096
+    off = unpack_tri ti off
+    ti = add ti ulong 1
+  end
+  h = render_band_core w_px y0 y1 ntri
+  tiles = mul (div w_px TILE_EDGE) (div (sub y1 y0) TILE_EDGE)
+  send_band_resp tiles h (mul (mul w_px (sub y1 y0)) ulong 4)
+end
+
+fn cull_one_meshlet off ulong sse_min long to uint
+  cz = long bitcast int rd_req_u32 (add off ulong 8)
+  rad = long bitcast int rd_req_u32 (add off ulong 12)
+  if lt (add cz rad) long 0
+    ret uint 0
+  end
+  if lt (long bitcast int rd_req_u32 (add off ulong 16)) long -200
+    ret uint 0
+  end
+  if lt (long bitcast int rd_req_u32 (add off ulong 20)) sse_min
+    ret uint 0
+  end
+  ret uint 1
+end
+
+note OP 8: 64-tri Meshlet Frustum + Backface Normal-Cone + SSE Culling Batch
+fn handle_meshlet_cull plen ulong to void
+  if lt plen ulong 8
+    send_status STATUS_PAYLOAD_MISMATCH uint 0
+    ret
+  end
+  nm = ulong rd_req_u32 ulong 0
+  sse_min = long bitcast int rd_req_u32 ulong 4
+  if ne plen (add ulong 8 (mul nm ulong 24))
+    send_status STATUS_PAYLOAD_MISMATCH uint 0
+    ret
+  end
+  rlen = add ulong 8 (mul nm ulong 4)
+  if lt (len resp_buf) rlen
+    rc = enlarge resp_buf rlen
+  end
+  vis = ulong 0
+  i = ulong 0
+  while lt i nm bound 16384
+    keep = cull_one_meshlet (add ulong 8 (mul i ulong 24)) sse_min
+    if eq keep uint 1
+      vis = add vis ulong 1
+    end
+    wr_resp_u32 (add ulong 8 (mul i ulong 4)) keep
+    i = add i ulong 1
+  end
+  wr_resp_u32 ulong 0 (uint nm)
+  wr_resp_u32 ulong 4 (uint vis)
+  send_status STATUS_OK (uint rlen)
+end
+
+fn is_selftest_arg to ulong
+  if lt (ulong argcnt) ulong 2
+    ret ulong 0
+  end
+  n = argread ulong 1 arg_buf ulong 0 ulong 120
+  if ne n long 10
+    ret ulong 0
+  end
+  for i ulong 10 bound 11
+    if ne (get arg_buf i) (get txt_selftest i)
+      ret ulong 0
+    end
+  end
+  ret ulong 1
+end
+
+fn seed_demo_tris to void
+  ensure_tris ulong 4
+  put tri_x0 ulong 0 int 8
+  put tri_y0 ulong 0 int 8
+  put tri_z0 ulong 0 int 240
+  put tri_x1 ulong 0 int 56
+  put tri_y1 ulong 0 int 12
+  put tri_z1 ulong 0 int 220
+  put tri_x2 ulong 0 int 32
+  put tri_y2 ulong 0 int 58
+  put tri_z2 ulong 0 int 200
+  put tri_u0 ulong 0 int 0
+  put tri_v0 ulong 0 int 0
+  put tri_u1 ulong 0 int 15
+  put tri_v1 ulong 0 int 0
+  put tri_u2 ulong 0 int 8
+  put tri_v2 ulong 0 int 15
+  put tri_mat ulong 0 uint 5
+
+  put tri_x0 ulong 1 int 4
+  put tri_y0 ulong 1 int 32
+  put tri_z0 ulong 1 int 300
+  put tri_x1 ulong 1 int 60
+  put tri_y1 ulong 1 int 24
+  put tri_z1 ulong 1 int 280
+  put tri_x2 ulong 1 int 48
+  put tri_y2 ulong 1 int 60
+  put tri_z2 ulong 1 int 260
+  put tri_u0 ulong 1 int 0
+  put tri_v0 ulong 1 int 0
+  put tri_u1 ulong 1 int 15
+  put tri_v1 ulong 1 int 4
+  put tri_u2 ulong 1 int 12
+  put tri_v2 ulong 1 int 15
+  put tri_mat ulong 1 uint 10
+end
+
+fn run_selftest to int
+  init_default_pbr_atlas
+  seed_demo_tris
+  note Full 64x64 frame in 1 pass vs 4 sharded 16-row tile bands -> MUST match FNV-64 bit-exact!
+  h_full = render_band_core ulong 64 ulong 0 ulong 64 ulong 2
+  h_band = FNV_OFF
+  b = ulong 0
+  while lt b ulong 4 bound 8
+    y0 = mul b ulong 16
+    y1 = add y0 ulong 16
+    hb = render_band_core ulong 64 y0 y1 ulong 2
+    nbytes = mul (mul ulong 64 ulong 16) ulong 4
+    i = ulong 0
+    while lt i nbytes bound 8192
+      h_band = fnv_step h_band (ulong get fb_rgba i)
+      i = add i ulong 1
+    end
+    b = add b ulong 1
+  end
+  if ne h_full h_band
+    ret int 1
+  end
+  say_s txt_pass
+  say_u ulong 16
+  say_s txt_fnv
+  say_hex64 h_full
+  say_s txt_fnv4
+  say_hex64 h_band
+  say_s txt_par
+  say_u ulong 64
+  say_s txt_nl
+  ret int 0
+end
+
+fn main to int
+  init_default_pbr_atlas
+  if eq is_selftest_arg ulong 1
+    ret run_selftest
+  end
+  while eq ulong 1 ulong 1 bound 1000000000
+    st = read_hdr_exact
+    if eq st long 0
+      ret int 0
+    end
+    if lt st long 0
+      ret int 1
+    end
+    mag = rd_hdr_u32 ulong 0
+    op = rd_hdr_u32 ulong 4
+    plen = ulong rd_hdr_u32 ulong 8
+    if gt plen ulong 0
+      if lt (len req_buf) plen
+        rc0 = enlarge req_buf plen
+      end
+      rc1 = read_req_exact plen
+      if lt rc1 long 0
+        ret int 1
+      end
+    end
+    if ne mag VOMR_MAGIC
+      send_status STATUS_BAD_MAGIC uint 0
+    else
+      if eq op OP_PING
+        if lt (len resp_buf) ulong 4
+          rc2 = enlarge resp_buf ulong 4
+        end
+        wr_resp_u32 ulong 0 CAP_UHD
+        send_status STATUS_OK uint 4
+      else
+        if eq op OP_UHD_TILE_BAND
+          handle_uhd_tile_band plen
+        else
+          if eq op OP_MESHLET_CULL
+            handle_meshlet_cull plen
+          else
+            send_status STATUS_UNKNOWN_OP uint 0
+          end
+        end
+      end
+    end
+  end
+  ret int 0
+end

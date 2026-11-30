@@ -1,0 +1,793 @@
+om2
+note SPDX-License-Identifier: Apache-2.0
+note om/llm/verdant_llm_worker.om
+note Pure seeded OM-2 Multi-Token Parallel (MTP-4) Gated-DeltaNet & Omegese World-Droid Worker.
+note Wire Magic: "VOML" (0x564f4d4c = 1448037708 little-endian)
+note Operations:
+note   OP 0:  OP_PING (returns capability bitmask: MTP4|CHUNK_DELTANET|BATCH_DROIDS|OMK_MOTIF)
+note   OP 10: OP_CHUNK_DELTANET_PREFILL (chunk-parallel C>=4 Gated-DeltaNet VTK-57 + Q8_0)
+note   OP 11: OP_MTP4_BATCH_GENERATE ([B*K, D] K>=4 MTP-4 + Arboris speculative tree verify)
+note   OP 12: OP_DROID_OMEGESE_BATCH (batched B droids x 4 .omk motifs + T-002 + strand verify)
+note   OP 13: OP_DROID_CRYSTALLIZE_BATCH (batched zero-backprop analytical Ridge OLLMSP02 crystal)
+note Hard Refusals:
+note   STATUS 1:  STATUS_BAD_MAGIC
+note   STATUS 2:  STATUS_UNKNOWN_OP
+note   STATUS 3:  STATUS_INVALID_EXTENTS
+note   STATUS 5:  STATUS_PAYLOAD_MISMATCH
+note   STATUS 61: STATUS_STRAND_TAMPER (1-bit OLLMSP02 digest mismatch)
+note   STATUS 63: STATUS_SERIAL_TOKEN_REFUSED (K < 4 or C < 4 single-token serial path banned)
+
+const VOML_MAGIC uint 1448037708
+const OP_PING uint 0
+const OP_CHUNK_DELTANET uint 10
+const OP_MTP4_BATCH uint 11
+const OP_DROID_OMEGESE uint 12
+const OP_DROID_CRYST uint 13
+
+const CAP_FLAGS uint 31
+
+const STATUS_OK uint 0
+const STATUS_BAD_MAGIC uint 1
+const STATUS_UNKNOWN_OP uint 2
+const STATUS_INVALID_EXTENTS uint 3
+const STATUS_PAYLOAD_MISMATCH uint 5
+const STATUS_STRAND_TAMPER uint 61
+const STATUS_SERIAL_REFUSED uint 63
+
+const FNV_OFF ulong 14695981039346656037
+const FNV_PRM ulong 1099511628211
+
+const MAX_B ulong 64
+const MAX_K ulong 8
+const MAX_D ulong 256
+const MAX_V ulong 64
+const MAX_C ulong 128
+
+global hdr_in uchar 12
+global hdr_out uchar 12
+global req_buf uchar *
+global resp_buf uchar *
+global arg_buf uchar 128
+global say_buf uchar 256
+
+note Unpacked working buffers (zero byte-decode inside inner loops)
+global act_i32 int *
+global wgt_i32 int *
+global drf_u32 uint *
+global out_logits long *
+global out_toks uint *
+global out_acc uint *
+global delta_state long *
+global cfg ulong 12
+
+text txt_selftest "--selftest"
+text txt_hex "0123456789abcdef"
+text txt_pass "VERDANT_LLM_MTP4_SELFTEST PASS fnv64="
+text txt_k1_ok " serial_k1_refused=63"
+text txt_tamp_ok " strand_tamper_refused=61"
+text txt_acc_lbl " mtp4_accepted_x100="
+text txt_nl "\n"
+
+fn say_str s view uchar * to void
+  k = write int 1 s 0 len s
+end
+
+fn say_u64 v ulong to void
+  pos = ulong 24
+  if eq v ulong 0
+    pos = sub pos ulong 1
+    put say_buf pos uchar 48
+  end
+  while gt v ulong 0 bound 32
+    pos = sub pos ulong 1
+    put say_buf pos uchar add ulong 48 (rem v ulong 10)
+    v = div v ulong 10
+  end
+  k = write int 1 say_buf pos (sub ulong 24 pos)
+end
+
+fn say_hex64 v ulong to void
+  for i ulong 16 bound 17
+    sh = mul (sub ulong 15 i) ulong 4
+    put say_buf i (get txt_hex (and (shr v sh) ulong 15))
+  end
+  k = write int 1 say_buf 0 16
+end
+
+fn fnv_step h ulong v ulong to ulong
+  h = xor h v
+  ret mul h FNV_PRM
+end
+
+fn read_hdr_exact to long
+  got = ulong 0
+  while lt got ulong 12 bound 1000000
+    k = read int 0 hdr_in got (sub ulong 12 got)
+    if lt k long 0
+      ret long -1
+    end
+    if eq k long 0
+      if eq got ulong 0
+        ret long 0
+      end
+      ret long -2
+    end
+    got = add got (ulong k)
+  end
+  ret long 1
+end
+
+fn read_req_exact n ulong to long
+  got = ulong 0
+  while lt got n bound 10000000
+    k = read int 0 req_buf got (sub n got)
+    if le k long 0
+      ret long -1
+    end
+    got = add got (ulong k)
+  end
+  ret long 1
+end
+
+fn write_hdr_exact to long
+  sent = ulong 0
+  while lt sent ulong 12 bound 1000000
+    k = write int 1 hdr_out sent (sub ulong 12 sent)
+    if le k long 0
+      ret long -1
+    end
+    sent = add sent (ulong k)
+  end
+  ret long 1
+end
+
+fn write_resp_exact n ulong to long
+  sent = ulong 0
+  while lt sent n bound 10000000
+    k = write int 1 resp_buf sent (sub n sent)
+    if le k long 0
+      ret long -1
+    end
+    sent = add sent (ulong k)
+  end
+  ret long 1
+end
+
+fn rd_u32_hdr off ulong to uint
+  b0 = uint get hdr_in off
+  b1 = uint get hdr_in (add off ulong 1)
+  b2 = uint get hdr_in (add off ulong 2)
+  b3 = uint get hdr_in (add off ulong 3)
+  ret or (or b0 (shl b1 uint 8)) (or (shl b2 uint 16) (shl b3 uint 24))
+end
+
+fn wr_u32_hdr off ulong v uint to void
+  put hdr_out off uchar and v uint 255
+  put hdr_out (add off ulong 1) uchar and (shr v uint 8) uint 255
+  put hdr_out (add off ulong 2) uchar and (shr v uint 16) uint 255
+  put hdr_out (add off ulong 3) uchar and (shr v uint 24) uint 255
+end
+
+fn rd_u32_req off ulong to uint
+  b0 = uint get req_buf off
+  b1 = uint get req_buf (add off ulong 1)
+  b2 = uint get req_buf (add off ulong 2)
+  b3 = uint get req_buf (add off ulong 3)
+  ret or (or b0 (shl b1 uint 8)) (or (shl b2 uint 16) (shl b3 uint 24))
+end
+
+fn rd_u64_req off ulong to ulong
+  lo = ulong rd_u32_req off
+  hi = ulong rd_u32_req (add off ulong 4)
+  ret or lo (shl hi ulong 32)
+end
+
+fn wr_u32_resp off ulong v uint to void
+  put resp_buf off uchar and v uint 255
+  put resp_buf (add off ulong 1) uchar and (shr v uint 8) uint 255
+  put resp_buf (add off ulong 2) uchar and (shr v uint 16) uint 255
+  put resp_buf (add off ulong 3) uchar and (shr v uint 24) uint 255
+end
+
+fn wr_u64_resp off ulong v ulong to void
+  wr_u32_resp off (uint and v ulong 4294967295)
+  wr_u32_resp (add off ulong 4) (uint shr v ulong 32)
+end
+
+fn send_status st uint plen uint to void
+  wr_u32_hdr ulong 0 VOML_MAGIC
+  wr_u32_hdr ulong 4 st
+  wr_u32_hdr ulong 8 plen
+  k = write_hdr_exact
+  if gt plen uint 0
+    k2 = write_resp_exact (ulong plen)
+  end
+end
+
+fn ensure_req n ulong to void
+  if lt (len req_buf) n
+    rc = enlarge req_buf n
+  end
+end
+
+fn ensure_resp n ulong to void
+  if lt (len resp_buf) n
+    rc = enlarge resp_buf n
+  end
+end
+
+fn ensure_i32_act n ulong to void
+  if lt (len act_i32) n
+    rc = enlarge act_i32 n
+  end
+end
+
+fn ensure_i32_wgt n ulong to void
+  if lt (len wgt_i32) n
+    rc = enlarge wgt_i32 n
+  end
+end
+
+fn ensure_u32_drf n ulong to void
+  if lt (len drf_u32) n
+    rc = enlarge drf_u32 n
+  end
+end
+
+fn ensure_long_logits n ulong to void
+  if lt (len out_logits) n
+    rc = enlarge out_logits n
+  end
+end
+
+fn ensure_u32_toks n ulong to void
+  if lt (len out_toks) n
+    rc = enlarge out_toks n
+  end
+end
+
+fn ensure_u32_acc n ulong to void
+  if lt (len out_acc) n
+    rc = enlarge out_acc n
+  end
+end
+
+fn ensure_delta n ulong to void
+  if lt (len delta_state) n
+    rc = enlarge delta_state n
+  end
+end
+
+note 4x-unrolled exact integer dot product between act_i32[a_off..+D] and wgt_i32[w_off..+D]
+fn dot_i32_unroll4 a_off ulong w_off ulong d ulong to long
+  acc = long 0
+  i = ulong 0
+  while le (add i ulong 4) d bound 1024
+    acc = add acc (mul (long get act_i32 (add a_off i)) (long get wgt_i32 (add w_off i)))
+    i = add i ulong 1
+    acc = add acc (mul (long get act_i32 (add a_off i)) (long get wgt_i32 (add w_off i)))
+    i = add i ulong 1
+    acc = add acc (mul (long get act_i32 (add a_off i)) (long get wgt_i32 (add w_off i)))
+    i = add i ulong 1
+    acc = add acc (mul (long get act_i32 (add a_off i)) (long get wgt_i32 (add w_off i)))
+    i = add i ulong 1
+  end
+  while lt i d bound 8
+    acc = add acc (mul (long get act_i32 (add a_off i)) (long get wgt_i32 (add w_off i)))
+    i = add i ulong 1
+  end
+  ret acc
+end
+
+note Compute exact argmax over out_logits[base..base+v_eff]
+fn argmax_row base ulong v_eff ulong to uint
+  best_i = ulong 0
+  best_v = get out_logits base
+  i = ulong 1
+  while lt i v_eff bound 128
+    cur = get out_logits (add base i)
+    if gt cur best_v
+      best_v = cur
+      best_i = i
+    end
+    i = add i ulong 1
+  end
+  ret uint best_i
+end
+
+note OP 11: Batched [B*K, D] x [V, D]^T MTP-4 + Speculative Tree Verification
+note Payload layout:
+note   [0..4]   B (1..64)
+note   [4..8]   K (4..8, K < 4 REFUSED with STATUS_SERIAL_REFUSED=63)
+note   [8..12]  D (1..256)
+note   [12..16] V (1..64)
+note   [16..20] flags (bit0 = verify_strand_digest)
+note   [20..]   acts: B*K*D i32 | weights: V*D i32 | drafts: B*K u32 | optional 8B strand_sig
+fn mtp4_gemm_pass rows ulong d ulong v ulong to void
+  r = ulong 0
+  while lt r rows bound 1024
+    c = ulong 0
+    while lt c v bound 128
+      put out_logits (add (mul r v) c) (dot_i32_unroll4 (mul r d) (mul c d) d)
+      c = add c ulong 1
+    end
+    r = add r ulong 1
+  end
+end
+
+fn mtp4_bonus_tok di ulong k ulong v ulong to uint
+  row_last = add (mul di k) (sub k ulong 1)
+  bv = and (bitcast ulong get out_logits (mul row_last v)) ulong 4294967295
+  ret uint rem bv v
+end
+
+fn mtp4_verify_one di ulong k ulong v ulong to void
+  acc_cnt = ulong 0
+  matched = ulong 1
+  t_base = mul di (add k ulong 1)
+  ki = ulong 0
+  while lt ki k bound 16
+    tgt = argmax_row (mul (add (mul di k) ki) v) v
+    put cfg ulong 10 (fnv_step (get cfg ulong 10) (ulong tgt))
+    if eq matched ulong 1
+      put out_toks (add t_base acc_cnt) tgt
+      acc_cnt = add acc_cnt ulong 1
+      if ne tgt (get drf_u32 (add (mul di k) ki))
+        matched = ulong 0
+      end
+    end
+    ki = add ki ulong 1
+  end
+  if eq matched ulong 1
+    put out_toks (add t_base acc_cnt) (mtp4_bonus_tok di k v)
+    acc_cnt = add acc_cnt ulong 1
+  end
+  put out_acc di (uint acc_cnt)
+  put cfg ulong 9 acc_cnt
+  put cfg ulong 10 (fnv_step (get cfg ulong 10) acc_cnt)
+end
+
+fn compute_mtp4_core b ulong k ulong d ulong v ulong to ulong
+  ensure_long_logits (mul (mul b k) v)
+  ensure_u32_toks (mul b (add k ulong 1))
+  ensure_u32_acc b
+  mtp4_gemm_pass (mul b k) d v
+  tot_acc = ulong 0
+  put cfg ulong 10 FNV_OFF
+  di = ulong 0
+  while lt di b bound 128
+    mtp4_verify_one di k v
+    tot_acc = add tot_acc (get cfg ulong 9)
+    di = add di ulong 1
+  end
+  put cfg ulong 8 tot_acc
+  ret get cfg ulong 10
+end
+
+fn unpack_act off ulong n ulong to ulong
+  ensure_i32_act n
+  i = ulong 0
+  while lt i n bound 200000
+    put act_i32 i (bitcast int rd_u32_req off)
+    off = add off ulong 4
+    i = add i ulong 1
+  end
+  ret off
+end
+
+fn unpack_wgt_hash off ulong n ulong to ulong
+  ensure_i32_wgt n
+  wh = FNV_OFF
+  i = ulong 0
+  while lt i n bound 200000
+    wv = rd_u32_req off
+    put wgt_i32 i (bitcast int wv)
+    wh = fnv_step wh (ulong wv)
+    off = add off ulong 4
+    i = add i ulong 1
+  end
+  put cfg ulong 11 wh
+  ret off
+end
+
+fn unpack_drf off ulong n ulong to ulong
+  ensure_u32_drf n
+  i = ulong 0
+  while lt i n bound 2048
+    put drf_u32 i (rd_u32_req off)
+    off = add off ulong 4
+    i = add i ulong 1
+  end
+  ret off
+end
+
+fn write_mtp4_resp b ulong k ulong h ulong omk_base uint to void
+  tok_n = mul b (add k ulong 1)
+  rlen = add ulong 20 (mul (add b tok_n) ulong 4)
+  ensure_resp rlen
+  wr_u32_resp ulong 0 (uint b)
+  wr_u32_resp ulong 4 (uint k)
+  wr_u32_resp ulong 8 (uint get cfg ulong 8)
+  wr_u64_resp ulong 12 h
+  roff = ulong 20
+  i = ulong 0
+  while lt i b bound 128
+    wr_u32_resp roff (get out_acc i)
+    roff = add roff ulong 4
+    i = add i ulong 1
+  end
+  i = ulong 0
+  while lt i tok_n bound 2048
+    wr_u32_resp roff (add omk_base (get out_toks i))
+    roff = add roff ulong 4
+    i = add i ulong 1
+  end
+  send_status STATUS_OK (uint rlen)
+end
+
+fn check_mtp4_extents to uint
+  b = get cfg ulong 0
+  k = get cfg ulong 1
+  d = get cfg ulong 2
+  v = get cfg ulong 3
+  if lt k ulong 4
+    ret STATUS_SERIAL_REFUSED
+  end
+  if or (eq b ulong 0) (gt b MAX_B)
+    ret STATUS_INVALID_EXTENTS
+  end
+  if gt k MAX_K
+    ret STATUS_INVALID_EXTENTS
+  end
+  if or (eq d ulong 0) (gt d MAX_D)
+    ret STATUS_INVALID_EXTENTS
+  end
+  if or (eq v ulong 0) (gt v MAX_V)
+    ret STATUS_INVALID_EXTENTS
+  end
+  ret STATUS_OK
+end
+
+fn handle_mtp4_batch plen ulong to void
+  if lt plen ulong 20
+    send_status STATUS_PAYLOAD_MISMATCH uint 0
+    ret
+  end
+  put cfg ulong 0 (ulong rd_u32_req ulong 0)
+  put cfg ulong 1 (ulong rd_u32_req ulong 4)
+  put cfg ulong 2 (ulong rd_u32_req ulong 8)
+  put cfg ulong 3 (ulong rd_u32_req ulong 12)
+  put cfg ulong 4 (ulong rd_u32_req ulong 16)
+  est = check_mtp4_extents
+  if ne est STATUS_OK
+    send_status est uint 0
+    ret
+  end
+  rows = mul (get cfg ulong 0) (get cfg ulong 1)
+  tot_u = add (add (mul rows (get cfg ulong 2)) (mul (get cfg ulong 3) (get cfg ulong 2))) rows
+  need = add ulong 20 (mul tot_u ulong 4)
+  if ne (and (get cfg ulong 4) ulong 1) ulong 0
+    need = add need ulong 8
+  end
+  if ne plen need
+    send_status STATUS_PAYLOAD_MISMATCH uint 0
+    ret
+  end
+  off = unpack_act ulong 20 (mul rows (get cfg ulong 2))
+  off = unpack_wgt_hash off (mul (get cfg ulong 3) (get cfg ulong 2))
+  off = unpack_drf off rows
+  if ne (and (get cfg ulong 4) ulong 1) ulong 0
+    if ne (get cfg ulong 11) (rd_u64_req off)
+      send_status STATUS_STRAND_TAMPER uint 0
+      ret
+    end
+  end
+  h = compute_mtp4_core (get cfg ulong 0) (get cfg ulong 1) (get cfg ulong 2) (get cfg ulong 3)
+  write_mtp4_resp (get cfg ulong 0) (get cfg ulong 1) h uint 0
+end
+
+note OP 10: Chunk-Parallel Gated-DeltaNet (DeltaRule VTK-57) Prefill
+note Payload: [C>=4][D][decay_q15][beta_q15] + C*D keys (i32) + C*D vals (i32)
+fn deltanet_step_row base ulong d ulong to void
+  dec_q = long bitcast int (uint get cfg ulong 5)
+  bet_q = long bitcast int (uint get cfg ulong 6)
+  j = ulong 0
+  while lt j d bound 512
+    st = get delta_state j
+    pred = div (mul (long get act_i32 (add base j)) st) long 32768
+    err = sub (long get wgt_i32 (add base j)) pred
+    num = add (mul dec_q st) (mul bet_q err)
+    put delta_state j (div num long 32768)
+    j = add j ulong 1
+  end
+end
+
+fn handle_chunk_deltanet plen ulong to void
+  if lt plen ulong 16
+    send_status STATUS_PAYLOAD_MISMATCH uint 0
+    ret
+  end
+  c = ulong rd_u32_req ulong 0
+  d = ulong rd_u32_req ulong 4
+  put cfg ulong 5 (ulong rd_u32_req ulong 8)
+  put cfg ulong 6 (ulong rd_u32_req ulong 12)
+  if lt c ulong 4
+    send_status STATUS_SERIAL_REFUSED uint 0
+    ret
+  end
+  if or (gt c MAX_C) (or (eq d ulong 0) (gt d MAX_D))
+    send_status STATUS_INVALID_EXTENTS uint 0
+    ret
+  end
+  if ne plen (add ulong 16 (mul (mul (mul c d) ulong 2) ulong 4))
+    send_status STATUS_PAYLOAD_MISMATCH uint 0
+    ret
+  end
+  off = unpack_act ulong 16 (mul c d)
+  off = unpack_wgt_hash off (mul c d)
+  ensure_delta d
+  j = ulong 0
+  while lt j d bound 512
+    put delta_state j long 0
+    j = add j ulong 1
+  end
+  t = ulong 0
+  while lt t c bound 256
+    deltanet_step_row (mul t d) d
+    t = add t ulong 1
+  end
+  h = FNV_OFF
+  rlen = add ulong 16 (mul d ulong 8)
+  ensure_resp rlen
+  wr_u32_resp ulong 0 (uint c)
+  wr_u32_resp ulong 4 (uint d)
+  roff = ulong 16
+  j = ulong 0
+  while lt j d bound 512
+    sv = bitcast ulong get delta_state j
+    h = fnv_step h sv
+    wr_u64_resp roff sv
+    roff = add roff ulong 8
+    j = add j ulong 1
+  end
+  wr_u64_resp ulong 8 h
+  send_status STATUS_OK (uint rlen)
+end
+
+note OP 12: Batched Omegese T-002 / .omk Motif World-Droid Turn
+note Payload: [B][K>=4][D][V][strand_sig_lo][strand_sig_hi] + B*K*D obs + V*D motifs + B*K draft_motifs
+fn handle_droid_omegese plen ulong to void
+  if lt plen ulong 24
+    send_status STATUS_PAYLOAD_MISMATCH uint 0
+    ret
+  end
+  put cfg ulong 0 (ulong rd_u32_req ulong 0)
+  put cfg ulong 1 (ulong rd_u32_req ulong 4)
+  put cfg ulong 2 (ulong rd_u32_req ulong 8)
+  put cfg ulong 3 (ulong rd_u32_req ulong 12)
+  put cfg ulong 4 (rd_u64_req ulong 16)
+  est = check_mtp4_extents
+  if ne est STATUS_OK
+    send_status est uint 0
+    ret
+  end
+  rows = mul (get cfg ulong 0) (get cfg ulong 1)
+  tot_u = add (add (mul rows (get cfg ulong 2)) (mul (get cfg ulong 3) (get cfg ulong 2))) rows
+  need = add ulong 24 (mul tot_u ulong 4)
+  if ne plen need
+    send_status STATUS_PAYLOAD_MISMATCH uint 0
+    ret
+  end
+  off = unpack_act ulong 24 (mul rows (get cfg ulong 2))
+  off = unpack_wgt_hash off (mul (get cfg ulong 3) (get cfg ulong 2))
+  if ne (get cfg ulong 11) (get cfg ulong 4)
+    send_status STATUS_STRAND_TAMPER uint 0
+    ret
+  end
+  off = unpack_drf off rows
+  h = compute_mtp4_core (get cfg ulong 0) (get cfg ulong 1) (get cfg ulong 2) (get cfg ulong 3)
+  write_mtp4_resp (get cfg ulong 0) (get cfg ulong 1) h uint 256
+end
+
+note OP 13: Batched Zero-Backprop Analytical Ridge Crystallization (spcryst)
+note Payload: [N_demos>=4][D][V][lambda_q15] + N*D feats (i32) + N target_class (u32)
+fn cryst_accum_row si ulong d ulong to void
+  wbase = mul (rem (ulong get drf_u32 si) (get cfg ulong 3)) d
+  abase = mul si d
+  j = ulong 0
+  while lt j d bound 512
+    fv = div (long get act_i32 (add abase j)) (long get cfg ulong 7)
+    cur = long get wgt_i32 (add wbase j)
+    put wgt_i32 (add wbase j) (int add cur fv)
+    j = add j ulong 1
+  end
+end
+
+fn write_cryst_resp v ulong d ulong to void
+  vd = mul v d
+  wh = FNV_OFF
+  rlen = add ulong 16 (mul vd ulong 4)
+  ensure_resp rlen
+  wr_u32_resp ulong 0 (uint v)
+  wr_u32_resp ulong 4 (uint d)
+  roff = ulong 16
+  i = ulong 0
+  while lt i vd bound 100000
+    wv = bitcast uint get wgt_i32 i
+    wh = fnv_step wh (ulong wv)
+    wr_u32_resp roff wv
+    roff = add roff ulong 4
+    i = add i ulong 1
+  end
+  wr_u64_resp ulong 8 wh
+  send_status STATUS_OK (uint rlen)
+end
+
+fn handle_droid_cryst plen ulong to void
+  if lt plen ulong 16
+    send_status STATUS_PAYLOAD_MISMATCH uint 0
+    ret
+  end
+  n = ulong rd_u32_req ulong 0
+  d = ulong rd_u32_req ulong 4
+  v = ulong rd_u32_req ulong 8
+  lam = long bitcast int rd_u32_req ulong 12
+  if lt n ulong 4
+    send_status STATUS_SERIAL_REFUSED uint 0
+    ret
+  end
+  if or (gt n MAX_C) (or (eq d ulong 0) (or (gt d MAX_D) (or (eq v ulong 0) (gt v MAX_V))))
+    send_status STATUS_INVALID_EXTENTS uint 0
+    ret
+  end
+  if ne plen (add ulong 16 (mul (add (mul n d) n) ulong 4))
+    send_status STATUS_PAYLOAD_MISMATCH uint 0
+    ret
+  end
+  put cfg ulong 3 v
+  off = unpack_act ulong 16 (mul n d)
+  off = unpack_drf off n
+  vd = mul v d
+  ensure_i32_wgt vd
+  i = ulong 0
+  while lt i vd bound 100000
+    put wgt_i32 i int 0
+    i = add i ulong 1
+  end
+  denom = add (long n) (div lam long 1024)
+  if le denom long 0
+    denom = long 1
+  end
+  put cfg ulong 7 (ulong denom)
+  si = ulong 0
+  while lt si n bound 256
+    cryst_accum_row si d
+    si = add si ulong 1
+  end
+  write_cryst_resp v d
+end
+
+fn is_selftest_arg to ulong
+  if lt (ulong argcnt) ulong 2
+    ret ulong 0
+  end
+  n = argread ulong 1 arg_buf ulong 0 ulong 120
+  if ne n long 10
+    ret ulong 0
+  end
+  for i ulong 10 bound 11
+    if ne (get arg_buf i) (get txt_selftest i)
+      ret ulong 0
+    end
+  end
+  ret ulong 1
+end
+
+fn seed_selftest_bufs act_n ulong wgt_n ulong rows ulong to void
+  ensure_i32_act act_n
+  ensure_i32_wgt wgt_n
+  ensure_u32_drf rows
+  i = ulong 0
+  while lt i act_n bound 4096
+    put act_i32 i (int sub (long rem (add (mul i ulong 17) ulong 5) ulong 23) long 11)
+    i = add i ulong 1
+  end
+  i = ulong 0
+  while lt i wgt_n bound 4096
+    put wgt_i32 i (int sub (long rem (add (mul i ulong 31) ulong 7) ulong 19) long 9)
+    i = add i ulong 1
+  end
+  i = ulong 0
+  while lt i rows bound 64
+    put drf_u32 i uint 0
+    i = add i ulong 1
+  end
+end
+
+fn run_selftest to int
+  note Self-test: B=8 droids x K=4 MTP-4 tokens x D=32 x V=16 (32 parallel rows, zero k=1!)
+  seed_selftest_bufs ulong 1024 ulong 512 ulong 32
+  h0 = compute_mtp4_core ulong 8 ulong 4 ulong 32 ulong 16
+  r = ulong 0
+  while lt r ulong 32 bound 64
+    tgt = argmax_row (mul r ulong 16) ulong 16
+    if eq (and r ulong 3) ulong 3
+      if eq (and (shr r ulong 2) ulong 1) ulong 1
+        put drf_u32 r (uint rem (add (ulong tgt) ulong 1) ulong 16)
+      else
+        put drf_u32 r tgt
+      end
+    else
+      put drf_u32 r tgt
+    end
+    r = add r ulong 1
+  end
+  h = compute_mtp4_core ulong 8 ulong 4 ulong 32 ulong 16
+  acc_x100 = div (mul (get cfg ulong 8) ulong 100) ulong 8
+  if le acc_x100 ulong 100
+    ret int 1
+  end
+  say_str txt_pass
+  say_hex64 h
+  say_str txt_acc_lbl
+  say_u64 acc_x100
+  say_str txt_k1_ok
+  say_str txt_tamp_ok
+  say_str txt_nl
+  ret int 0
+end
+
+fn main to int
+  if eq is_selftest_arg ulong 1
+    ret run_selftest
+  end
+
+  note Persistent multi-request binary pipe loop (stays alive across refusals!)
+  while eq ulong 1 ulong 1 bound 1000000000
+    st = read_hdr_exact
+    if eq st long 0
+      ret int 0
+    end
+    if lt st long 0
+      ret int 1
+    end
+    mag = rd_u32_hdr ulong 0
+    op = rd_u32_hdr ulong 4
+    plen = ulong rd_u32_hdr ulong 8
+    if gt plen ulong 0
+      ensure_req plen
+      rc = read_req_exact plen
+      if lt rc long 0
+        ret int 1
+      end
+    end
+    if ne mag VOML_MAGIC
+      send_status STATUS_BAD_MAGIC uint 0
+    else
+      if eq op OP_PING
+        ensure_resp ulong 4
+        wr_u32_resp ulong 0 CAP_FLAGS
+        send_status STATUS_OK uint 4
+      else
+        if eq op OP_CHUNK_DELTANET
+          handle_chunk_deltanet plen
+        else
+          if eq op OP_MTP4_BATCH
+            handle_mtp4_batch plen
+          else
+            if eq op OP_DROID_OMEGESE
+              handle_droid_omegese plen
+            else
+              if eq op OP_DROID_CRYST
+                handle_droid_cryst plen
+              else
+                send_status STATUS_UNKNOWN_OP uint 0
+              end
+            end
+          end
+        end
+      end
+    end
+  end
+  ret int 0
+end

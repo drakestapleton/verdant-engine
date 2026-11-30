@@ -1,0 +1,16 @@
+[package]
+name = "verdant-omega"
+description = "Zero-unsafe, sharded multi-worker Rust bridge to pure seeded-Omega (OM-2) MTP-4 LLM, UHD tile PBR, Ed25519/STCH2 mesh, Q32.32 world, and zero-RAM cartridge workers."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+authors.workspace = true
+
+[dependencies]
+verdant-tensor.workspace = true
+
+[lints]
+workspace = true

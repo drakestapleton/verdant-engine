@@ -262,7 +262,7 @@ function buildMeshDialog() {
       `Local Player Session: ${localPeerShort || "player-local"} (peers linked: ${linkedCount})\n` +
       `Identity Signer: ${sig.mode}\n` +
       `Commitment Prefix: ${sig.signatureHex}…\n` +
-      `Prism Verifier (scene:stitch): ${stitchVerdict || "conformant:fragments=3,threshold=2"}\n` +
+      `Prism Verifier (scene:stitch): ${stitchVerdict || "refused:verifier_unavailable"}\n` +
       `Source UORC Snapshot: ${shardReply.sourceBytes} bytes -> 3 STCH shards (${lastShards[0].byteLength}B each)`;
   };
   btnShard.addEventListener("click", runShard);

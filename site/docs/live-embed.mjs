@@ -10,10 +10,7 @@ import {
   mat4Mul,
   mat4Perspective,
 } from "../scene-renderer.mjs";
-
-const scriptUrl = new URL(import.meta.url);
-const wasmUrl = new URL("../verdant-wasm.wasm", scriptUrl);
-const uorcWasmUrl = new URL("../verdant-uorc.wasm", scriptUrl);
+import { createPureOmegaRuntime } from "../omega-runtime-adapter.mjs";
 
 const redrawHooks = [];
 
@@ -96,34 +93,15 @@ for (const fig of document.querySelectorAll("figure[data-ve-live]")) {
 
 let wasmPromise = null;
 function loadWasm() {
-  wasmPromise ??= fetch(wasmUrl)
-    .then((r) => {
-      if (!r.ok) throw new Error(`verdant-wasm HTTP ${r.status}`);
-      return r.arrayBuffer();
-    })
-    .then((buf) => WebAssembly.instantiate(buf, {}))
-    .then(({ instance }) => {
-      const ex = instance.exports;
-      ex.verdant_wasm_init(ex.verdant_wasm_default_seed());
-      return ex;
-    });
+  wasmPromise ??= createPureOmegaRuntime().then((ex) => {
+    ex.verdant_wasm_init(ex.verdant_wasm_default_seed());
+    return ex;
+  });
   return wasmPromise;
 }
 
-let uorcPromise = null;
 function loadUorcWasm() {
-  uorcPromise ??= fetch(uorcWasmUrl)
-    .then((r) => {
-      if (!r.ok) throw new Error(`verdant-uorc HTTP ${r.status}`);
-      return r.arrayBuffer();
-    })
-    .then((buf) => WebAssembly.instantiate(buf, {}))
-    .then(({ instance }) => {
-      const ex = instance.exports;
-      ex.verdant_wasm_init(ex.verdant_wasm_default_seed());
-      return ex;
-    });
-  return uorcPromise;
+  return loadWasm();
 }
 
 const LOD_ENVELOPES = [

@@ -10,6 +10,7 @@ import {
   PRISM_PORTABLE_UORC_BYTES,
   PRISM_TILE_EDGE_PIXELS,
 } from "../prism-bridge-meta.mjs";
+import { createPureOmegaRuntime } from "../omega-runtime-adapter.mjs";
 import {
   createBestRenderer,
   mat4LookAt,
@@ -68,8 +69,6 @@ const $ = (id) => document.getElementById(id);
 const canvas = $("demo-canvas");
 
 let wasm = null;
-let wasmCompiledModule = null;
-let uorcAuditWorker = null;
 let uorcStreamBytes = null;
 let renderer = null;
 let renderMode = "webgl2";
@@ -436,9 +435,15 @@ let lastUorcRun = null;
 
 async function runAqmBench({ awaitHolo = true } = {}) {
   if (!wasm) return;
+  await wasm.refreshOmegaAudits?.("aqm");
   const t0 = performance.now();
-  wasm.verdant_wasm_aqm_benchmark_aux(16384);
+  const auxLen = wasm.verdant_wasm_aqm_benchmark_aux(16384) >>> 0;
   const elapsed = performance.now() - t0;
+  if (auxLen === 0) {
+    lastAqmRun = null;
+    $("log-bench-aqm").textContent = "AQM benchmark refused/unavailable: Pure-OM backend did not return a verified PASS receipt.";
+    return;
+  }
   const m = parsePipeKv(readAuxString(wasm));
   lastAqmRun = { elapsed, m };
   const initialVerdict = holoCache.get("scene:aqm") || "verifying in worker…";
@@ -451,9 +456,15 @@ async function runAqmBench({ awaitHolo = true } = {}) {
 
 async function runStabilityAudit({ awaitHolo = true } = {}) {
   if (!wasm) return;
+  await wasm.refreshOmegaAudits?.("world");
   const t0 = performance.now();
-  wasm.verdant_wasm_stability_audit_aux(512);
+  const auxLen = wasm.verdant_wasm_stability_audit_aux(512) >>> 0;
   const elapsed = performance.now() - t0;
+  if (auxLen === 0) {
+    lastStabilityRun = null;
+    $("log-bench-stability").textContent = "Stability audit refused/unavailable: Pure-OM backend did not return a verified PASS receipt.";
+    return;
+  }
   const m = parsePipeKv(readAuxString(wasm));
   lastStabilityRun = { elapsed, m };
   const initialVerdict = holoCache.get("scene:stability") || "verifying in worker…";
@@ -526,70 +537,21 @@ function runLiveUorcWireProbeSync() {
   };
 }
 
-function dispatchOffThreadUorcExclusiveAudit() {
-  if (!wasmCompiledModule || typeof Worker === "undefined" || typeof Blob === "undefined") {
-    return null;
-  }
-  if (uorcAuditWorker) {
-    uorcAuditWorker.terminate();
-    uorcAuditWorker = null;
-  }
-  const workerSrc = `
-    self.onmessage = async ({ data }) => {
-      try {
-        const t0 = performance.now();
-        const instance = await WebAssembly.instantiate(data.mod, {});
-        const ex = instance.exports;
-        ex.verdant_wasm_init(BigInt(data.seed));
-        ex.verdant_wasm_uorc_exclusive_audit_aux();
-        const len = ex.verdant_wasm_aux_len() >>> 0;
-        const ptr = ex.verdant_wasm_aux_ptr() >>> 0;
-        const aux = len && ptr ? new TextDecoder().decode(new Uint8Array(ex.memory.buffer, ptr, len)) : "";
-        self.postMessage({ ok: true, elapsed: performance.now() - t0, aux });
-      } catch (err) {
-        self.postMessage({ ok: false, error: err?.message || String(err) });
-      }
-    };
-  `;
-  const blobUrl = URL.createObjectURL(new Blob([workerSrc], { type: "text/javascript" }));
-  const worker = new Worker(blobUrl);
-  uorcAuditWorker = worker;
-  return new Promise((resolve) => {
-    worker.onmessage = ({ data }) => {
-      URL.revokeObjectURL(blobUrl);
-      if (uorcAuditWorker === worker) uorcAuditWorker = null;
-      worker.terminate();
-      resolve(data?.ok && data.aux ? { elapsed: data.elapsed, m: parsePipeKv(data.aux) } : null);
-    };
-    worker.onerror = () => {
-      URL.revokeObjectURL(blobUrl);
-      if (uorcAuditWorker === worker) uorcAuditWorker = null;
-      worker.terminate();
-      resolve(null);
-    };
-    worker.postMessage({ mod: wasmCompiledModule, seed: PRISM_DEFAULT_WORLD_SEED });
-  });
-}
-
-async function runUorcAudit({ awaitHolo = true, runFullNcm = false } = {}) {
+async function runUorcAudit({ awaitHolo = true } = {}) {
   if (!wasm) return;
-  const probe = runLiveUorcWireProbeSync();
-  if (probe) {
-    lastUorcRun = probe;
-    const initialVerdict = holoCache.get("scene:uorc-exclusive") || "verifying in worker…";
-    $("log-bench-uorc").textContent = formatUorcLog(probe.elapsed, probe.m, initialVerdict);
+  await wasm.refreshOmegaAudits?.("cartridge");
+  const t0 = performance.now();
+  const auxLen = wasm.verdant_wasm_uorc_exclusive_audit_aux() >>> 0;
+  const elapsed = performance.now() - t0;
+  if (auxLen === 0) {
+    lastUorcRun = null;
+    $("log-bench-uorc").textContent = "UORC audit refused/unavailable: Pure-OM backend did not return a verified PASS receipt.";
+    return;
   }
-  if (runFullNcm) {
-    const ncmPromise = dispatchOffThreadUorcExclusiveAudit();
-    if (ncmPromise) {
-      ncmPromise.then((res) => {
-        if (!res) return;
-        lastUorcRun = res;
-        const verdict = holoCache.get("scene:uorc-exclusive") || "verifying in worker…";
-        $("log-bench-uorc").textContent = formatUorcLog(res.elapsed, res.m, verdict);
-      });
-    }
-  }
+  const probe = { elapsed, m: parsePipeKv(readAuxString(wasm)) };
+  lastUorcRun = probe;
+  const initialVerdict = holoCache.get("scene:uorc-exclusive") || "verifying in worker…";
+  $("log-bench-uorc").textContent = formatUorcLog(probe.elapsed, probe.m, initialVerdict);
   if (awaitHolo) {
     const v = await dispatchHolo("scene:uorc-exclusive");
     if (lastUorcRun) {
@@ -801,22 +763,14 @@ async function boot() {
     }
   }
 
-  const [wasmResp, streamResp] = await Promise.all([
-    fetch(new URL("../verdant-uorc.wasm", import.meta.url)),
+  const [pureRuntime, streamResp] = await Promise.all([
+    createPureOmegaRuntime(),
     fetch(new URL("../scene-stream.uorc", import.meta.url)),
   ]);
-  if (!wasmResp.ok) {
-    throw new Error(`Asset HTTP error: verdant-uorc.wasm answered ${wasmResp.status}`);
-  }
-  const [wasmBuf, streamBuf] = await Promise.all([
-    wasmResp.arrayBuffer(),
-    streamResp.ok ? streamResp.arrayBuffer() : Promise.resolve(new ArrayBuffer(0)),
-  ]);
+  const streamBuf = streamResp.ok ? await streamResp.arrayBuffer() : new ArrayBuffer(0);
   uorcStreamBytes = streamBuf.byteLength > 0 ? new Uint8Array(streamBuf) : null;
 
-  wasmCompiledModule = await WebAssembly.compile(wasmBuf);
-  const instance = await WebAssembly.instantiate(wasmCompiledModule, {});
-  wasm = instance.exports;
+  wasm = pureRuntime;
   wasm.verdant_wasm_init(BigInt(PRISM_DEFAULT_WORLD_SEED));
   const csmSplits = [0, 1, 2, 3].map((i) => wasm.verdant_wasm_csm_split_meters(0.25, CSM_FAR_METERS, i));
   renderer?.setCsmSplits?.(csmSplits);
