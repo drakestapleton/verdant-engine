@@ -306,27 +306,29 @@ const snapBytes = snapRes?.ok && snapRes.bytes
 const uorcOk = Boolean(snapBytes && snapBytes.byteLength >= 4 && snapBytes[0] === 0x55 && snapBytes[1] === 0x4f && snapBytes[2] === 0x52 && snapBytes[3] === 0x43);
 const uiOk = Boolean(uiRes?.ok);
 const holoSummary = getHoloSummary();
-const holoOk = Boolean(holoVerdict?.startsWith("conformant:") || holoSummary.passed > 0);
+const holoOk = Boolean(holoVerdict?.startsWith("conformant:"));
 const obs = obsRes?.observer;
 const obsOk = Boolean(obsRes?.ok && obs?.observerKappa && obs.emergencyHalted === false);
 setCheck(wizChkUi, uiOk, uiOk ? `Conformant (${uiRes.widgetCount})` : "Fail");
 setCheck(wizChkUorc, uorcOk, uorcOk ? `Conformant (${snapBytes.byteLength}B)` : "Fail");
-setCheck(wizChkHolo, holoOk, holoSummary.total > 0 ? `${holoSummary.passed}/${holoSummary.total} OK` : "Conformant");
+setCheck(wizChkHolo, holoOk, holoOk ? (holoSummary.total > 0 ? `${holoSummary.passed}/${holoSummary.total} OK` : "Conformant") : "Fail");
 setCheck(wizChkObs, obsOk, obsOk ? `${obs.importedProjectModelCount ?? 0} models · OK` : "Fail");
 if (wizAuditLog) {
 wizAuditLog.textContent =
 `PRISM QUALITY GATE VERDICT: ${uiOk && uorcOk && holoOk && obsOk ? "CONFORMANT (4/4 GATES PASSED)" : "CHECK REQUIRED"}\n` +
 `  1. Tropical Spatial UI + WCAG AA: ${uiOk ? `${uiRes.widgetCount} widgets · 0 overlaps` : "pending"}\n` +
 `  2. Exclusive .uorc Archive Policy: ${uorcOk ? `verified (UORC header · ${snapBytes.byteLength}B)` : "pending"}\n` +
-`  3. Prism app.holo Proof Boundary: ${holoVerdict || `${holoSummary.passed}/${holoSummary.total} vectors`}\n` +
+`  3. Prism Pure-OM Proof Boundary: ${holoVerdict || "refused:verifier_unavailable"}\n` +
 `  4. Observer Holon Exclusivity: ${obsOk ? `domain=${obs.activeDomain?.slug} · imported=${obs.importedProjectModelCount ?? 0}` : "pending"}`;
 }
 if (uiOk && uorcOk && holoOk && obsOk) {
 wfState.done4 = true;
 wfState.activeStep = 5;
 syncWorkflowRibbon();
-}
 chip(statusEl, "Prism Quality Gate: 4/4 Conformant — Ready to Seal .uorc Archive");
+} else {
+chip(statusEl, "Prism Quality Gate: Check Required — 1 or more gates failed");
+}
 }
 
 async function publishActiveAppToStitchCatalog() {

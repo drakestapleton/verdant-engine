@@ -14,7 +14,7 @@ import {
   callOmegaApi,
   exportMeshToGlb,
   loadOmegaWasmV128,
-  parseGlbToMesh,
+  renderSceneSoftwareRgba,
 } from "./omega-scene-core.mjs";
 import {
   decodeGlbPbrTexturesInBrowser,
@@ -23,7 +23,7 @@ import {
 
 const CSM_FAR_METERS = 140.0;
 const ringCapacity = 64;
-const snapshotMaxBytes = 131072;
+const snapshotMaxBytes = 33554432;
 const tileEdgePx = 16;
 
 const scene = new OmegaSceneState();
@@ -39,36 +39,9 @@ let autoScaleLodEnabled = false;
 let lastWorkloadScaling = null;
 const slmKappaCache = new Map();
 let slmKappaHits = 0;
-let tileFetchInFlight = false;
 let lastTileRgba = null;
 let lastTileW = 160;
 let lastTileH = 96;
-
-async function fetchPureOmTileFrame(w, h, angleDeg) {
-  if (tileFetchInFlight) return;
-  tileFetchInFlight = true;
-  try {
-    const r = await fetch("/api/omega/raster-tile", {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({ width: w, height: h, angle: Math.round(angleDeg) & 359 }),
-    });
-    if (r.ok) {
-      const tw = Number(r.headers.get("x-omega-width")) || w;
-      const th = Number(r.headers.get("x-omega-height")) || h;
-      const bytes = new Uint8Array(await r.arrayBuffer());
-      if (bytes.byteLength === tw * th * 4) {
-        lastTileRgba = bytes;
-        lastTileW = tw;
-        lastTileH = th;
-      }
-    }
-  } catch {
-    // Keep prior frame on transient disconnect.
-  } finally {
-    tileFetchInFlight = false;
-  }
-}
 
 function drawScene(eye, lookTarget, lodSpec, simClockSec, rebuildDynamic = false, targetW = 0, targetH = 0, forceSync = true) {
   if (rebuildDynamic) {
@@ -88,12 +61,17 @@ function drawScene(eye, lookTarget, lodSpec, simClockSec, rebuildDynamic = false
   const aspect = Math.max(0.2, canvas.width / canvas.height);
 
   if (forceTileMode || renderer.backend === "tensor-2d") {
-    const w = Math.max(tileEdgePx, Math.min(240, Math.floor(canvas.width / 4 / tileEdgePx) * tileEdgePx));
-    const h = Math.max(tileEdgePx, Math.min(144, Math.floor(canvas.height / 4 / tileEdgePx) * tileEdgePx));
-    const angleDeg = Math.abs(Math.round((scene.pose.yaw / 1000) * (180 / Math.PI))) % 360;
-    void fetchPureOmTileFrame(w, h, angleDeg);
-    if (lastTileRgba && typeof renderer.blitTensorRgba === "function") {
-      renderer.blitTensorRgba(lastTileRgba, lastTileW, lastTileH);
+    const scaleDiv = canvas.width > 480 ? 2 : 1;
+    const w = Math.max(tileEdgePx, Math.min(320, Math.floor(canvas.width / scaleDiv / tileEdgePx) * tileEdgePx));
+    const h = Math.max(tileEdgePx, Math.min(208, Math.floor(canvas.height / scaleDiv / tileEdgePx) * tileEdgePx));
+    if (!lastTileRgba || lastTileRgba.byteLength !== w * h * 4) {
+      lastTileRgba = new Uint8Array(w * h * 4);
+      lastTileW = w;
+      lastTileH = h;
+    }
+    const byteLen = renderSceneSoftwareRgba(scene, w, h, eye, lookTarget, lastTileRgba, 0);
+    if (byteLen === w * h * 4 && typeof renderer.blitTensorRgba === "function") {
+      renderer.blitTensorRgba(lastTileRgba, w, h);
     }
     return { tris: split.tris, aspect };
   }
@@ -244,9 +222,6 @@ self.onmessage = async ({ data: msg }) => {
     if (msg.kind === "set-render-mode") {
       forceTileMode = msg.mode === "tile";
       if (msg.lod) currentLod = msg.lod;
-      if (forceTileMode) {
-        await fetchPureOmTileFrame(160, 96, 45);
-      }
       const cam = scene.solveCamera();
       const stats = drawScene(cam.eye, cam.lookTarget, currentLod, msg.simClockSec || 0, false, 0, 0, true);
       self.postMessage({
@@ -418,16 +393,11 @@ self.onmessage = async ({ data: msg }) => {
 
     if (msg.kind === "import-glb") {
       const raw = msg.bytes instanceof Uint8Array ? msg.bytes : new Uint8Array(msg.bytes || []);
-      const mesh = parseGlbToMesh(raw, null);
+      const mesh = scene.setImportedGlbBytes(raw);
       if (!mesh) {
         self.postMessage({ kind: "glb-imported", id: msg.id, ok: false });
         return;
       }
-      scene.customMesh = mesh;
-      scene.glbRig = mesh.rig || null;
-      scene.stageMode = "glb";
-      scene.rebuildStatic();
-      scene.rebuildDynamic(0);
       scene.anchor = [0, 2.2, 0];
       scene.anchorActive = true;
       scene.pose = { yaw: 420, pitch: 260, distMm: 12500, aspectMilli: scene.pose.aspectMilli };
@@ -470,8 +440,7 @@ self.onmessage = async ({ data: msg }) => {
     }
 
     if (msg.kind === "reset-glb") {
-      scene.customMesh = null;
-      scene.glbRig = null;
+      scene.clearImportedGlb();
       scene.stageMode = "blank";
       scene.rebuildStatic();
       scene.rebuildDynamic(0);

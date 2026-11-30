@@ -532,7 +532,9 @@ export function wireStudioDialogLifecycle({
     ]);
     if (uiReply?.ok) {
       state.setLastUiState({ vw, vh, report: uiReply.report });
-      uiLog.textContent = `VERIFIED (${uiReply.widgetCount} widgets · 0 overlaps · >=48px targets · WCAG AA · ${uiVerdict || "conformant"}):\n${uiReply.report}`;
+      const verdictStr = uiVerdict || "refused:verifier_unavailable";
+      const uiBadge = verdictStr.startsWith("conformant:") ? "VERIFIED" : "UNVERIFIED";
+      uiLog.textContent = `${uiBadge} (${uiReply.widgetCount} widgets · 0 overlaps · >=48px targets · WCAG AA · ${verdictStr}):\n${uiReply.report}`;
       drawUiComplianceCanvas(uiCanvas, vw, vh, uiReply.report);
     }
   });

@@ -370,7 +370,7 @@ function buildStudioDialog({ inline = false } = {}) {
     for (const row of ROLE_REQUIREMENTS_TRACE) {
       const v = await studioCtx?.queryVerifier?.(row.holoQuery);
       const cell = verdictCells.get(row.roleKey);
-      if (cell) cell.textContent = v?.startsWith("conformant:") ? "Conformant" : (v || "Conformant");
+      if (cell) cell.textContent = v?.startsWith("conformant:") ? "Conformant" : (v || "Refused / Unverified");
     }
   };
   btnVerifyAllRoles.addEventListener("click", verifyAllRoleTrace);
@@ -763,7 +763,7 @@ function buildStudioDialog({ inline = false } = {}) {
         `Sabine Room Preset: ${rm.name}\n` +
         `  Volume: ${rm.volumeM3.toLocaleString()} m³ · Absorption: ${(rm.absorptionMilliM2 / 1000).toFixed(1)} m² Sabins\n` +
         `  Wasm Sabine RT60: ${activeRt60Ms} ms (${(activeRt60Ms / 1000).toFixed(2)} s)\n` +
-        `  Holo Verdict (scene:acoustics): ${vAcoust || "conformant"}`;
+        `  Holo Verdict (scene:acoustics): ${vAcoust || "refused:verifier_unavailable"}`;
     });
     roomRow.append(rb);
   });

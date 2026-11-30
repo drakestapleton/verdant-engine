@@ -41,7 +41,7 @@ export function buildGameplayPanel({ getStudioCtx, siteUrl, setObserverDrawHook 
       `  Session Topology : Up to ${m.maxPlayers} players · Round Clock ${m.roundSec}s · ${PRISM_WORKER_RING_CAPACITY}-frame Rollback Ring\n` +
       `  Scoring & Supply : ${m.scoring}\n` +
       `  HUD & Camera Rig : ${m.hudTopology}\n` +
-      `  Core-Wasm Proof  : ${verdict || "conformant"}`;
+      `  Pure-OM Proof    : ${verdict || "refused:verifier_unavailable"}`;
   };
 
   GAME_MODES.forEach((m, idx) => {
@@ -117,7 +117,7 @@ export function buildGameplayPanel({ getStudioCtx, siteUrl, setObserverDrawHook 
       npcLog.textContent =
         `Loaded Catalog World Pack "${dom.title}" (${dom.slug} · ${dom.schemaOrgType})\n` +
         `  Domain κ=${String(dom.kappa || "").slice(0, 24)}… · Observer κ=${String(res.observer.observerKappa || "").slice(0, 24)}…\n` +
-        `  Seed=${res.seed} · Tris=${res.tris} · Walkable Polys=${res.walkablePolys} · Holo=${vObs || "conformant"}`;
+        `  Seed=${res.seed} · Tris=${res.tris} · Walkable Polys=${res.walkablePolys} · Holo=${vObs || "refused:verifier_unavailable"}`;
     }
   });
   const btnInspectBus = document.createElement("button");
@@ -140,7 +140,7 @@ export function buildGameplayPanel({ getStudioCtx, siteUrl, setObserverDrawHook 
       npcLog.textContent =
         `Observer Holon κ=${obs.observerKappa}\n` +
         `  Organs=${(obs.organs || []).length} · Role Models=${obs.roleCount ?? 7} · Comms=${obs.communicationCount}\n` +
-        `  Holo: ${vObs || "conformant"} | ${vChan || "conformant"}\n${comms}`;
+        `  Holo: ${vObs || "refused:verifier_unavailable"} | ${vChan || "refused:verifier_unavailable"}\n${comms}`;
     }
   });
   domainRow.append(domainSelect, btnLoadDomain, btnInspectBus);
@@ -182,7 +182,7 @@ export function buildGameplayPanel({ getStudioCtx, siteUrl, setObserverDrawHook 
       const dirLabel = wRes?.directiveLabel || npc.directives[npc.activeDirective];
       npcLog.textContent =
         `${charId} Wasm Directive -> "${dirLabel}" (${wpCount} A* corridor waypoints)\n` +
-        `  Anchor (${npc.coords.join(", ")}) m · NavMesh (${PRISM_TERRAIN_WALKABLE_POLYGONS} walkable polys) -> ${vNav || "conformant"}`;
+        `  Anchor (${npc.coords.join(", ")}) m · NavMesh (${PRISM_TERRAIN_WALKABLE_POLYGONS} walkable polys) -> ${vNav || "refused:verifier_unavailable"}`;
     });
 
     const btnFrameNpc = document.createElement("button");
@@ -244,7 +244,7 @@ export function buildGameplayPanel({ getStudioCtx, siteUrl, setObserverDrawHook 
     npcLog.textContent =
       `[${t.responseActId} · ${t.detectedLanguage} · evidence=${t.matchedEvidenceFacts} · abstained=${t.abstainedUnknown}]\n` +
       `  ${t.characterName} (${t.characterId}): "${t.replyText}"\n` +
-      `  Evidence Facts=[${(t.citedFactIds || []).join(", ")}] · Comm κ=${String(t.commKappa || "").slice(0, 24)}… · ${vLang || "conformant"}`;
+      `  Evidence Facts=[${(t.citedFactIds || []).join(", ")}] · Comm κ=${String(t.commKappa || "").slice(0, 24)}… · ${vLang || "refused:verifier_unavailable"}`;
   });
   dlgRow.append(dlgNpcSelect, dlgInput, btnAskNpc);
 
@@ -345,8 +345,8 @@ export function buildNarrativePanel({ getStudioCtx }) {
       `  Active Beat: [${st?.stateIdx ?? 0}] ${st?.title || "Arrival"} · Supply=${st?.supply ?? 12}\n` +
       `  Objective  : ${st?.objective || "Approach the central podium"}\n` +
       `  Dialogue   : "${st?.dialogue || "Every relic transfer is conserved."}"\n` +
-      `  scene:narrative -> ${vNar || "conformant"}\n` +
-      `  scene:universe  -> ${vUni || "conformant"} (3-sector 128m portal ring)`;
+      `  scene:narrative -> ${vNar || "refused:verifier_unavailable"}\n` +
+      `  scene:universe  -> ${vUni || "refused:verifier_unavailable"} (3-sector 128m portal ring)`;
   });
 
   narActions.append(btnStoryStep, btnFramePodium, btnVerifyNarrative);

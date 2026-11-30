@@ -437,9 +437,15 @@ let lastUorcRun = null;
 
 async function runAqmBench({ awaitHolo = true } = {}) {
   if (!wasm) return;
+  await wasm.refreshOmegaAudits?.("aqm");
   const t0 = performance.now();
-  wasm.verdant_wasm_aqm_benchmark_aux(16384);
+  const auxLen = wasm.verdant_wasm_aqm_benchmark_aux(16384) >>> 0;
   const elapsed = performance.now() - t0;
+  if (auxLen === 0) {
+    lastAqmRun = null;
+    $("log-bench-aqm").textContent = "AQM benchmark refused/unavailable: Pure-OM backend did not return a verified PASS receipt.";
+    return;
+  }
   const m = parsePipeKv(readAuxString(wasm));
   lastAqmRun = { elapsed, m };
   const initialVerdict = holoCache.get("scene:aqm") || "verifying in worker…";
@@ -452,9 +458,15 @@ async function runAqmBench({ awaitHolo = true } = {}) {
 
 async function runStabilityAudit({ awaitHolo = true } = {}) {
   if (!wasm) return;
+  await wasm.refreshOmegaAudits?.("world");
   const t0 = performance.now();
-  wasm.verdant_wasm_stability_audit_aux(512);
+  const auxLen = wasm.verdant_wasm_stability_audit_aux(512) >>> 0;
   const elapsed = performance.now() - t0;
+  if (auxLen === 0) {
+    lastStabilityRun = null;
+    $("log-bench-stability").textContent = "Stability audit refused/unavailable: Pure-OM backend did not return a verified PASS receipt.";
+    return;
+  }
   const m = parsePipeKv(readAuxString(wasm));
   lastStabilityRun = { elapsed, m };
   const initialVerdict = holoCache.get("scene:stability") || "verifying in worker…";
@@ -574,12 +586,19 @@ function dispatchOffThreadUorcExclusiveAudit() {
 
 async function runUorcAudit({ awaitHolo = true, runFullNcm = false } = {}) {
   if (!wasm) return;
-  const probe = runLiveUorcWireProbeSync();
-  if (probe) {
-    lastUorcRun = probe;
-    const initialVerdict = holoCache.get("scene:uorc-exclusive") || "verifying in worker…";
-    $("log-bench-uorc").textContent = formatUorcLog(probe.elapsed, probe.m, initialVerdict);
+  await wasm.refreshOmegaAudits?.("cartridge");
+  const t0 = performance.now();
+  const auxLen = wasm.verdant_wasm_uorc_exclusive_audit_aux() >>> 0;
+  const elapsed = performance.now() - t0;
+  if (auxLen === 0) {
+    lastUorcRun = null;
+    $("log-bench-uorc").textContent = "UORC audit refused/unavailable: Pure-OM backend did not return a verified PASS receipt.";
+    return;
   }
+  const probe = { elapsed, m: parsePipeKv(readAuxString(wasm)) };
+  lastUorcRun = probe;
+  const initialVerdict = holoCache.get("scene:uorc-exclusive") || "verifying in worker…";
+  $("log-bench-uorc").textContent = formatUorcLog(probe.elapsed, probe.m, initialVerdict);
   if (runFullNcm) {
     const ncmPromise = dispatchOffThreadUorcExclusiveAudit();
     if (ncmPromise) {

@@ -6,7 +6,7 @@
 //      Versioning (`v1 -> v2 -> ...`), Non-Destructive Revert, & Removal
 //   4. 4-Stage Prism Composition & Quality Gate + 7 Lifecycle Role Workspaces (`../studio.mjs`)
 
-import { load } from "../worker-runtime/index.mjs";
+import { createOmegaVerifier } from "./omega-verifier.mjs";
 import { initStudioOutliner } from "./outliner.mjs";
 import { initStudioObserverPanel } from "./observer-panel.mjs";
 import { initStudioProjectInspector } from "./project-inspector.mjs";
@@ -236,7 +236,6 @@ const chip = (el, text) => {
   if (el) el.textContent = text;
 };
 
-let holoApp = null;
 let holoSummary = { passed: 0, total: 0 };
 let lodIdx = 3;
 let simLive = false;
@@ -444,14 +443,8 @@ function syncHud() {
   }
 }
 
-const queryVerifier = async (q) => {
-  if (!holoApp) return null;
-  try {
-    return utf8Dec.decode(await holoApp.dispatch(utf8Enc.encode(q)));
-  } catch {
-    return null;
-  }
-};
+const omegaVerifier = createOmegaVerifier({ callWorker: (...args) => callWorker(...args) });
+const queryVerifier = async (q) => omegaVerifier.query(q);
 
 let worker = null;
 try {
@@ -802,12 +795,10 @@ renderContentTypePills();
 
 (async () => {
   const [holoResult, packsResult] = await Promise.allSettled([
-    fetch("/api/omega/health").then(async (res) => {
-      if (!res.ok) throw new Error(`HTTP ${res.status}`);
-      const h = await res.json();
-      const activeBins = Object.values(h?.binaries || {}).filter(Boolean).length;
-      holoSummary = { passed: activeBins, total: activeBins || 11 };
-      if (holoStatusEl) holoStatusEl.textContent = `Atelier Ready · Pure-OM-2 Verified (${activeBins}/${activeBins} organs · ${h?.workers || 8} cores) · 7 Lifecycle Roles`;
+    omegaVerifier.runInitialAcceptance().then((acc) => {
+      holoSummary = { passed: acc.passed, total: acc.total };
+      if (holoStatusEl) holoStatusEl.textContent = acc.label;
+      if (!acc.ok) throw new Error(`Pure-OM verifier degraded (${acc.passed}/${acc.total})`);
     }),
     fetch(new URL("../catalogs/world-packs.json", import.meta.url)).then(async (res) => {
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
@@ -816,7 +807,9 @@ renderContentTypePills();
       renderDomainPackCards();
     }),
   ]);
-  if (holoResult.status === "rejected" && holoStatusEl) holoStatusEl.textContent = "Atelier Ready · Local Authoring Mode";
+  if (holoResult.status === "rejected" && holoStatusEl) {
+    holoStatusEl.textContent = `Atelier Degraded · Pure-OM-2 Verifier (${holoSummary.passed}/${holoSummary.total || 4} gates)`;
+  }
   if (packsResult.status === "rejected" && wizDomainLog) wizDomainLog.textContent = "Catalog manifest unavailable — using embedded Wasm domain defaults.";
   runUnifiedDiscovery();
 

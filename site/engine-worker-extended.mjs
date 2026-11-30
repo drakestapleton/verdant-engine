@@ -9,11 +9,39 @@ import {
   callOmegaApi,
   encodeStitchShards2of3,
   fnv64Hex,
-  parseGlbToMesh,
   recoverStitchShards2of3,
 } from "./omega-scene-core.mjs";
 
 const encoder = new TextEncoder();
+
+function cloneModelPayload(src) {
+  return {
+    title: String(src?.title || ""),
+    tags: Array.isArray(src?.tags) ? src.tags.map(String) : [],
+    properties: JSON.parse(JSON.stringify(src?.properties || {})),
+  };
+}
+
+function computeModelKappa(modelId, payload) {
+  return fnv64Hex(encoder.encode(JSON.stringify({
+    modelId,
+    title: payload.title,
+    tags: payload.tags,
+    properties: payload.properties,
+  })));
+}
+
+function publicModelView(m) {
+  return {
+    modelId: m.modelId,
+    title: m.title,
+    tags: [...m.tags],
+    properties: JSON.parse(JSON.stringify(m.properties)),
+    version: m.version,
+    kappaHex: m.kappaHex,
+    revisions: m.revisions.map((r) => ({ version: r.version, kappaHex: r.kappaHex, note: r.note })),
+  };
+}
 
 export async function handleExtendedWorkerMessage(msg, ctx) {
   const {
@@ -195,9 +223,9 @@ export async function handleExtendedWorkerMessage(msg, ctx) {
   if (msg.kind === "load-domain-pack") {
     const domainIdx = Math.max(0, Math.min(DOMAIN_PACKS.length - 1, msg.domainIdx | 0));
     const pack = DOMAIN_PACKS[domainIdx];
+    scene.clearImportedGlb();
     scene.domainIdx = domainIdx;
     scene.stageMode = "domain";
-    scene.glbRig = null;
     scene.seed = BigInt(pack.seed);
     scene.player = { x: 0.0, y: scene.terrainHeight(0, 6.0) + 1.55, z: 6.0, vy: 0.0, vx: 0.0, vz: 0.0, speed: 0.0, facingYaw: Math.PI, airborne: false };
     scene.anchor = [...pack.anchor];
@@ -233,9 +261,8 @@ export async function handleExtendedWorkerMessage(msg, ctx) {
   ) {
     let resId = 0;
     if (msg.kind === "studio-load-blank") {
+      scene.clearImportedGlb();
       scene.stageMode = "blank";
-      scene.customMesh = null;
-      scene.glbRig = null;
       scene.anchor = [0, 1.4, 0];
       scene.anchorActive = true;
       scene.camMode = 1;
@@ -358,18 +385,28 @@ export async function handleExtendedWorkerMessage(msg, ctx) {
   if (msg.kind === "import-project-model") {
     const req = msg.request || {};
     const id = req.modelId || `om-model-${scene.projectModels.length + 1}`;
-    const kappa = fnv64Hex(encoder.encode(JSON.stringify(req)));
-    const entry = {
-      modelId: id,
+    const payload = cloneModelPayload({
       title: req.title || id,
       tags: req.tags || ["pure-om"],
       properties: req.properties || {},
+    });
+    const kappa = computeModelKappa(id, payload);
+    const entry = {
+      modelId: id,
+      title: payload.title,
+      tags: [...payload.tags],
+      properties: JSON.parse(JSON.stringify(payload.properties)),
       version: 1,
       kappaHex: kappa,
-      revisions: [{ version: 1, kappaHex: kappa, note: "Imported via Pure-OM" }],
+      revisions: [{
+        version: 1,
+        kappaHex: kappa,
+        note: req.note || "Imported via Pure-OM",
+        snapshot: cloneModelPayload(payload),
+      }],
     };
     scene.projectModels.push(entry);
-    postMessage({ kind: "project-model-imported", id: msg.id, ok: true, model: entry });
+    postMessage({ kind: "project-model-imported", id: msg.id, ok: true, model: publicModelView(entry) });
     return true;
   }
 
@@ -380,13 +417,25 @@ export async function handleExtendedWorkerMessage(msg, ctx) {
       postMessage({ kind: "project-model-edited", id: msg.id, ok: false });
       return true;
     }
-    if (req.title) m.title = req.title;
-    if (req.tags) m.tags = req.tags;
-    if (req.properties) m.properties = req.properties;
-    m.version += 1;
-    m.kappaHex = fnv64Hex(encoder.encode(JSON.stringify(m)));
-    m.revisions.push({ version: m.version, kappaHex: m.kappaHex, note: req.note || "Edited" });
-    postMessage({ kind: "project-model-edited", id: msg.id, ok: true, model: m });
+    const payload = cloneModelPayload({
+      title: req.title !== undefined ? req.title : m.title,
+      tags: req.tags !== undefined ? req.tags : m.tags,
+      properties: req.properties !== undefined ? req.properties : m.properties,
+    });
+    const nextVer = m.revisions[m.revisions.length - 1].version + 1;
+    const kappa = computeModelKappa(m.modelId, payload);
+    m.title = payload.title;
+    m.tags = [...payload.tags];
+    m.properties = JSON.parse(JSON.stringify(payload.properties));
+    m.version = nextVer;
+    m.kappaHex = kappa;
+    m.revisions.push({
+      version: nextVer,
+      kappaHex: kappa,
+      note: req.note || "Edited",
+      snapshot: cloneModelPayload(payload),
+    });
+    postMessage({ kind: "project-model-edited", id: msg.id, ok: true, model: publicModelView(m) });
     return true;
   }
 
@@ -396,10 +445,33 @@ export async function handleExtendedWorkerMessage(msg, ctx) {
       postMessage({ kind: "project-model-reverted", id: msg.id, ok: false });
       return true;
     }
-    const ver = Math.max(1, Math.min(m.revisions.length, msg.targetVersion | 0));
-    m.version = ver;
-    m.kappaHex = m.revisions[ver - 1].kappaHex;
-    postMessage({ kind: "project-model-reverted", id: msg.id, ok: true, model: m });
+    const requestedVer = Number(msg.targetVersion) | 0;
+    const targetRev = m.revisions.find((r) => r.version === requestedVer);
+    if (!targetRev || !targetRev.snapshot) {
+      postMessage({ kind: "project-model-reverted", id: msg.id, ok: false });
+      return true;
+    }
+    const restored = cloneModelPayload(targetRev.snapshot);
+    const kappa = computeModelKappa(m.modelId, restored);
+    const nextVer = m.revisions[m.revisions.length - 1].version + 1;
+    m.title = restored.title;
+    m.tags = [...restored.tags];
+    m.properties = JSON.parse(JSON.stringify(restored.properties));
+    m.version = nextVer;
+    m.kappaHex = kappa;
+    m.revisions.push({
+      version: nextVer,
+      kappaHex: kappa,
+      note: `Reverted to v${requestedVer}`,
+      snapshot: cloneModelPayload(restored),
+    });
+    postMessage({
+      kind: "project-model-reverted",
+      id: msg.id,
+      ok: true,
+      restoredFromVersion: requestedVer,
+      model: publicModelView(m),
+    });
     return true;
   }
 
@@ -411,20 +483,17 @@ export async function handleExtendedWorkerMessage(msg, ctx) {
   }
 
   if (msg.kind === "list-project-models") {
-    postMessage({ kind: "project-models-listed", id: msg.id, ok: true, models: scene.projectModels });
+    postMessage({ kind: "project-models-listed", id: msg.id, ok: true, models: scene.projectModels.map(publicModelView) });
     return true;
   }
 
   if (msg.kind === "compose-glb-append") {
     const raw = msg.bytes instanceof Uint8Array ? msg.bytes : new Uint8Array(msg.bytes || []);
-    const mesh = parseGlbToMesh(raw, scene.customMesh || scene.staticMesh);
+    const mesh = scene.appendComposedGlbBytes(raw);
     if (!mesh) {
       postMessage({ kind: "glb-composed", id: msg.id, ok: false });
       return true;
     }
-    scene.customMesh = mesh;
-    scene.stageMode = "glb";
-    scene.rebuildStatic();
     const cam = scene.solveCamera();
     drawScene(cam.eye, cam.lookTarget, getCurrentLod(), 0, false, 0, 0, true);
     postMessage({ kind: "glb-composed", id: msg.id, ok: true, tris: mesh.tris, camera: cam });
