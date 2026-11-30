@@ -1,75 +1,34 @@
-// Pure-Omega Scene, Camera, Physics, Procedural Geometry, GLB 2.0 & Snapshot Core
+// Pure-Omega Scene, Camera, Physics, Procedural Worlds, 22-Joint Skeletal Animation,
+// GLB 2.0 Keyframe/LBS & Snapshot Core.
 // Authored by M. Drake Stapleton (Omega Helix / omega-verdant).
 // Replaces third-party Rust verdant-wasm.wasm & verdant-uorc.wasm with Pure-OM backend calls
 // plus Pure-OM compiled WebAssembly SIMD128 (/api/omega/wasm/v128).
 
+import {
+  HUMANOID_JOINT_NAMES,
+  emitArticulatedCharacter,
+  evaluateGlbAnimation,
+  evaluateHumanoid22Pose,
+  evaluateNpcState,
+  matEmissive,
+  matMetal,
+  parseGlbRig,
+} from "./omega-rig-anim.mjs";
+import {
+  WORLD_PACKS,
+  addSentinelDrone,
+  buildBlankStageStatic,
+  buildDomainWorldStatic,
+  computeTerrainHeight,
+  emitStudioPrimitive,
+  emitWorldDynamicMechanisms,
+} from "./omega-worlds.mjs";
+
 const encoder = new TextEncoder();
 const decoder = new TextDecoder();
 
-export const DOMAIN_PACKS = [
-  {
-    idx: 0,
-    slug: "sunspire-regatta",
-    title: "Sunspire Regatta",
-    seed: 101,
-    groundColor: [0.16, 0.44, 0.56],
-    accentColor: [0.92, 0.72, 0.34],
-    sky: [0.16, 0.34, 0.52],
-    fog: [0.34, 0.52, 0.64],
-    anchor: [0.0, 2.2, 0.0],
-    dist: 18.0,
-    npcs: [
-      { id: "harbor-pilot", name: "Harbor Pilot", directive: "Chart regatta buoys" },
-      { id: "wind-warden", name: "Wind Warden", directive: "Monitor gust shear" },
-    ],
-  },
-  {
-    idx: 1,
-    slug: "aethelgard-citadel",
-    title: "Aethelgard Citadel",
-    seed: 202,
-    groundColor: [0.22, 0.38, 0.28],
-    accentColor: [0.76, 0.72, 0.64],
-    sky: [0.14, 0.24, 0.38],
-    fog: [0.26, 0.34, 0.42],
-    anchor: [2.2, 3.8, 9.2],
-    dist: 18.5,
-    npcs: [
-      { id: "gate-keeper", name: "Citadel Keeper", directive: "Patrol outer ramparts" },
-      { id: "archivist", name: "Stone Archivist", directive: "Index vault tablets" },
-    ],
-  },
-  {
-    idx: 2,
-    slug: "sky-sanctuary",
-    title: "Sky Sanctuary",
-    seed: 303,
-    groundColor: [0.34, 0.54, 0.44],
-    accentColor: [0.88, 0.86, 0.78],
-    sky: [0.24, 0.46, 0.68],
-    fog: [0.56, 0.68, 0.78],
-    anchor: [0.0, 4.5, 0.0],
-    dist: 19.0,
-    npcs: [
-      { id: "sky-herald", name: "Sky Herald", directive: "Maintain cloud beacons" },
-    ],
-  },
-  {
-    idx: 3,
-    slug: "neon-spire",
-    title: "Neon Spire",
-    seed: 404,
-    groundColor: [0.12, 0.14, 0.20],
-    accentColor: [0.22, 0.82, 0.94],
-    sky: [0.05, 0.07, 0.14],
-    fog: [0.08, 0.11, 0.18],
-    anchor: [0.0, 4.0, 0.0],
-    dist: 20.0,
-    npcs: [
-      { id: "grid-courier", name: "Grid Courier", directive: "Route optical packets" },
-    ],
-  },
-];
+export const DOMAIN_PACKS = WORLD_PACKS;
+export { HUMANOID_JOINT_NAMES };
 
 export function fnv64Hex(bytes) {
   let h = 0xcbf29ce484222325n;
@@ -113,13 +72,22 @@ export function createMeshBuilder() {
   const uv = [];
   const idx = [];
 
-  function pushVert(px, py, pz, nx, ny, nz, r, g, b, u = 0, v = 0) {
+  function vertCount() {
+    return pos.length / 3;
+  }
+
+  function pushVert(px, py, pz, nx, ny, nz, r, g, b, u = -2, v = -2) {
     const id = pos.length / 3;
     pos.push(px, py, pz);
     norm.push(nx, ny, nz);
     col.push(r, g, b);
-    uv.push(u, v);
+    // Keep procedural UVs at (-2, -2) so WebGL2/WebGPU never accidentally sample a GLB texture on procedural meshes:
+    uv.push(u < -0.5 ? u : -2, v < -0.5 ? v : -2);
     return id;
+  }
+
+  function idxPush(...ids) {
+    idx.push(...ids);
   }
 
   function addQuad(a, b, c, d) {
@@ -142,15 +110,15 @@ export function createMeshBuilder() {
     const [r, g, b] = color;
     for (const f of faces) {
       const [nx, ny, nz] = rN(f.n[0], f.n[1], f.n[2]);
-      const ids = f.v.map((pt, k) => {
+      const ids = f.v.map((pt) => {
         const [px, py, pz] = xform(pt[0], pt[1], pt[2]);
-        return pushVert(px, py, pz, nx, ny, nz, r, g, b, k === 1 || k === 2 ? 1 : 0, k >= 2 ? 1 : 0);
+        return pushVert(px, py, pz, nx, ny, nz, r, g, b);
       });
       addQuad(ids[0], ids[1], ids[2], ids[3]);
     }
   }
 
-  function addSphere(cx, cy, cz, rx, ry, rz, color, segU = 14, segV = 10) {
+  function addSphere(cx, cy, cz, rx, ry, rz, color, segU = 12, segV = 8) {
     const [r, g, b] = color;
     const base = pos.length / 3;
     for (let j = 0; j <= segV; j++) {
@@ -159,7 +127,7 @@ export function createMeshBuilder() {
       for (let i = 0; i <= segU; i++) {
         const th = (i / segU) * Math.PI * 2;
         const nx = sp * Math.cos(th), ny = cp, nz = sp * Math.sin(th);
-        pushVert(cx + nx * rx, cy + ny * ry, cz + nz * rz, nx, ny, nz, r, g, b, i / segU, j / segV);
+        pushVert(cx + nx * rx, cy + ny * ry, cz + nz * rz, nx, ny, nz, r, g, b);
       }
     }
     const stride = segU + 1;
@@ -174,31 +142,31 @@ export function createMeshBuilder() {
     }
   }
 
-  function addCylinder(cx, cy, cz, rad, h, color, segs = 16) {
+  function addCylinder(cx, cy, cz, rad, h, color, segs = 14) {
     const [r, g, b] = color;
     const hy = h * 0.5;
     const base = pos.length / 3;
     for (let i = 0; i <= segs; i++) {
       const th = (i / segs) * Math.PI * 2;
       const nx = Math.cos(th), nz = Math.sin(th);
-      pushVert(cx + nx * rad, cy - hy, cz + nz * rad, nx, 0, nz, r, g, b, i / segs, 0);
-      pushVert(cx + nx * rad, cy + hy, cz + nz * rad, nx, 0, nz, r, g, b, i / segs, 1);
+      pushVert(cx + nx * rad, cy - hy, cz + nz * rad, nx, 0, nz, r, g, b);
+      pushVert(cx + nx * rad, cy + hy, cz + nz * rad, nx, 0, nz, r, g, b);
     }
     for (let i = 0; i < segs; i++) {
       const a = base + i * 2;
       idx.push(a, a + 1, a + 2, a + 2, a + 1, a + 3);
     }
-    const topC = pushVert(cx, cy + hy, cz, 0, 1, 0, r, g, b, 0.5, 0.5);
+    const topC = pushVert(cx, cy + hy, cz, 0, 1, 0, r, g, b);
     for (let i = 0; i < segs; i++) {
       const th0 = (i / segs) * Math.PI * 2;
       const th1 = ((i + 1) / segs) * Math.PI * 2;
-      const v0 = pushVert(cx + Math.cos(th0) * rad, cy + hy, cz + Math.sin(th0) * rad, 0, 1, 0, r, g, b, 0, 0);
-      const v1 = pushVert(cx + Math.cos(th1) * rad, cy + hy, cz + Math.sin(th1) * rad, 0, 1, 0, r, g, b, 1, 1);
+      const v0 = pushVert(cx + Math.cos(th0) * rad, cy + hy, cz + Math.sin(th0) * rad, 0, 1, 0, r, g, b);
+      const v1 = pushVert(cx + Math.cos(th1) * rad, cy + hy, cz + Math.sin(th1) * rad, 0, 1, 0, r, g, b);
       idx.push(topC, v1, v0);
     }
   }
 
-  function addCone(cx, cy, cz, rad, h, color, segs = 16) {
+  function addCone(cx, cy, cz, rad, h, color, segs = 14) {
     const [r, g, b] = color;
     const hy = h * 0.5;
     for (let i = 0; i < segs; i++) {
@@ -206,28 +174,15 @@ export function createMeshBuilder() {
       const th1 = ((i + 1) / segs) * Math.PI * 2;
       const thM = (th0 + th1) * 0.5;
       const nx = Math.cos(thM), nz = Math.sin(thM);
-      const apex = pushVert(cx, cy + hy, cz, nx, 0.45, nz, r, g, b, 0.5, 1);
-      const v0 = pushVert(cx + Math.cos(th0) * rad, cy - hy, cz + Math.sin(th0) * rad, Math.cos(th0), 0.35, Math.sin(th0), r, g, b, 0, 0);
-      const v1 = pushVert(cx + Math.cos(th1) * rad, cy - hy, cz + Math.sin(th1) * rad, Math.cos(th1), 0.35, Math.sin(th1), r, g, b, 1, 0);
+      const apex = pushVert(cx, cy + hy, cz, nx, 0.45, nz, r, g, b);
+      const v0 = pushVert(cx + Math.cos(th0) * rad, cy - hy, cz + Math.sin(th0) * rad, Math.cos(th0), 0.35, Math.sin(th0), r, g, b);
+      const v1 = pushVert(cx + Math.cos(th1) * rad, cy - hy, cz + Math.sin(th1) * rad, Math.cos(th1), 0.35, Math.sin(th1), r, g, b);
       idx.push(apex, v1, v0);
     }
   }
 
   function addPrimitive(obj) {
-    const [x, y, z] = obj.pos || [0, 0, 0];
-    const [sx, sy, sz] = obj.scale || [1.5, 1.5, 1.5];
-    const colRgb = obj.color || [0.82, 0.35, 0.18];
-    const yaw = (obj.yawMilli || 0) / 1000;
-    const k = obj.primKind | 0;
-    if (k === 1) {
-      addSphere(x, y + sy * 0.5, z, sx * 0.5, sy * 0.5, sz * 0.5, colRgb);
-    } else if (k === 2 || k === 3) {
-      addCylinder(x, y + sy * 0.5, z, Math.max(sx, sz) * 0.45, sy, colRgb);
-    } else if (k === 4) {
-      addCone(x, y + sy * 0.5, z, Math.max(sx, sz) * 0.5, sy, colRgb);
-    } else {
-      addBox(x, y + sy * 0.5, z, sx, sy, sz, colRgb, yaw);
-    }
+    emitStudioPrimitive({ pushVert, idxPush, addQuad, addBox, addSphere, addCylinder, addCone, vertCount }, obj);
   }
 
   function finish(epoch = 1) {
@@ -242,7 +197,7 @@ export function createMeshBuilder() {
     };
   }
 
-  return { pushVert, addQuad, addBox, addSphere, addCylinder, addCone, addPrimitive, finish };
+  return { vertCount, pushVert, idxPush, addQuad, addBox, addSphere, addCylinder, addCone, addPrimitive, finish };
 }
 
 export class OmegaSceneState {
@@ -252,17 +207,20 @@ export class OmegaSceneState {
     this.stageMode = "blank"; // "blank" | "domain" | "glb"
     this.domainIdx = 0;
     this.staticEpoch = 1;
+    this.dynEpoch = 1;
     this.instEpoch = 1;
     this.instCount = 0;
     this.camMode = 1; // 0=explorer, 1=orbit/landmark
     this.anchorActive = true;
-    this.anchor = [0.0, 1.2, 0.0];
+    this.anchor = [0.0, 1.4, 0.0];
     this.pose = { yaw: 460, pitch: 280, distMm: 16500, aspectMilli: 1600 };
-    this.player = { x: 0.0, y: 1.55, z: 6.0, vy: 0.0 };
+    this.player = { x: 0.0, y: 1.55, z: 6.0, vy: 0.0, vx: 0.0, vz: 0.0, speed: 0.0, facingYaw: Math.PI, airborne: false };
     this.moverAngle = 0.0;
+    this.lastSimClockSec = 0.0;
     this.nextObjId = 1;
     this.objects = [];
     this.customMesh = null;
+    this.glbRig = null;
     this.staticMesh = null;
     this.dynMesh = null;
     this.instMesh = null;
@@ -283,80 +241,37 @@ export class OmegaSceneState {
   }
 
   terrainHeight(x, z) {
-    if (this.stageMode === "blank") return 0.0;
-    const s = Number(this.seed % 997n) * 0.017;
-    if (this.domainIdx === 0) {
-      const r = Math.hypot(x, z);
-      return r < 8.5 ? 0.4 + 0.15 * Math.cos(r * 0.5) : -0.15 + 0.12 * Math.sin(x * 0.25 + s) * Math.cos(z * 0.25);
-    }
-    if (this.domainIdx === 2) {
-      return 1.2 + 0.45 * Math.sin(x * 0.16 + s) * Math.cos(z * 0.16);
-    }
-    if (this.domainIdx === 3) {
-      return 0.0 + (Math.abs(x) < 12 && Math.abs(z) < 12 ? 0.0 : 0.4 * Math.sin(x * 0.2));
-    }
-    return 0.55 * Math.sin(x * 0.14 + s) * Math.cos(z * 0.14) + 0.25 * Math.cos((x + z) * 0.09);
+    return computeTerrainHeight(this.stageMode, this.domainIdx, Number(this.seed % 997n), x, z);
   }
 
   rebuildStatic() {
     this.staticEpoch++;
-    if (this.stageMode === "glb" && this.customMesh) {
-      this.staticMesh = { ...this.customMesh, epoch: this.staticEpoch };
-      return;
+    if (this.stageMode === "glb") {
+      if (this.glbRig?.hasAnimation) {
+        // Minimal dark plinth under animated LBS GLB so the animated rig lives in dynMesh without double-draw:
+        const mb = createMeshBuilder();
+        mb.addCylinder(0, -0.08, 0, 5.4, 0.16, [0.16, 0.18, 0.22], 28);
+        this.staticMesh = mb.finish(this.staticEpoch);
+        return;
+      }
+      if (this.customMesh) {
+        this.staticMesh = { ...this.customMesh, epoch: this.staticEpoch };
+        return;
+      }
     }
     const mb = createMeshBuilder();
-    const gridN = this.lodRank >= 3 ? 28 : this.lodRank === 2 ? 20 : 12;
-    const halfSpan = this.stageMode === "blank" ? 18.0 : 28.0;
-    const pack = DOMAIN_PACKS[this.domainIdx] || DOMAIN_PACKS[0];
-    const gc = this.stageMode === "blank" ? [0.22, 0.24, 0.28] : pack.groundColor;
-
-    // Ground grid
-    const stride = gridN + 1;
-    for (let j = 0; j <= gridN; j++) {
-      for (let i = 0; i <= gridN; i++) {
-        const u = i / gridN, v = j / gridN;
-        const x = (u * 2 - 1) * halfSpan;
-        const z = (v * 2 - 1) * halfSpan;
-        const y = this.terrainHeight(x, z);
-        const hL = this.terrainHeight(x - 0.4, z), hR = this.terrainHeight(x + 0.4, z);
-        const hD = this.terrainHeight(x, z - 0.4), hU = this.terrainHeight(x, z + 0.4);
-        const nx = hL - hR, ny = 0.8, nz = hD - hU;
-        const nl = Math.hypot(nx, ny, nz) || 1;
-        const checker = ((i + j) & 1) ? 1.0 : 0.90;
-        mb.pushVert(x, y, z, nx / nl, ny / nl, nz / nl, gc[0] * checker, gc[1] * checker, gc[2] * checker, u * 8, v * 8);
-      }
-    }
-    for (let j = 0; j < gridN; j++) {
-      for (let i = 0; i < gridN; i++) {
-        const a = j * stride + i;
-        mb.addQuad(a, a + stride, a + stride + 1, a + 1);
-      }
-    }
-
     if (this.stageMode === "blank") {
-      // Subtle stage plinth & axis markers so the Studio viewport looks crisp immediately
-      mb.addBox(0, 0.04, 0, 10, 0.08, 10, [0.28, 0.31, 0.36]);
-      mb.addBox(0, 0.09, 0, 9.6, 0.02, 0.06, [0.46, 0.52, 0.62]);
-      mb.addBox(0, 0.09, 0, 0.06, 0.02, 9.6, [0.46, 0.52, 0.62]);
+      buildBlankStageStatic(mb);
     } else {
-      const ac = pack.accentColor;
-      const h0 = this.terrainHeight(0, 0);
-      // Central architectural spire / pavilion
-      mb.addBox(0, h0 + 0.5, 0, 6.2, 1.0, 6.2, [ac[0] * 0.72, ac[1] * 0.72, ac[2] * 0.72]);
-      mb.addCylinder(0, h0 + 3.8, 0, 1.4, 5.6, ac, 16);
-      mb.addCone(0, h0 + 8.0, 0, 1.9, 3.0, [ac[0] * 0.95, ac[1] * 0.88, ac[2] * 0.78], 16);
-      // Surrounding colonnade pillars
-      const nPil = this.lodRank >= 2 ? 8 : 4;
-      for (let k = 0; k < nPil; k++) {
-        const a = (k / nPil) * Math.PI * 2;
-        const px = Math.cos(a) * 8.5, pz = Math.sin(a) * 8.5;
-        const py = this.terrainHeight(px, pz);
-        mb.addCylinder(px, py + 2.2, pz, 0.45, 4.4, [ac[0] * 0.85, ac[1] * 0.85, ac[2] * 0.85], 12);
-        mb.addSphere(px, py + 4.7, pz, 0.6, 0.6, 0.6, [0.94, 0.78, 0.42], 10, 8);
-      }
+      buildDomainWorldStatic(
+        mb,
+        this.domainIdx,
+        Number(this.seed % 997n),
+        this.lodRank,
+        (x, z) => this.terrainHeight(x, z),
+      );
     }
-
-    // Studio placed objects
+    // Studio user-placed architectural objects:
     for (const obj of this.objects) {
       mb.addPrimitive(obj);
     }
@@ -364,18 +279,76 @@ export class OmegaSceneState {
   }
 
   rebuildDynamic(simClockSec = 0) {
+    this.lastSimClockSec = simClockSec || 0;
+    this.dynEpoch++;
+
+    if (this.stageMode === "glb") {
+      if (this.glbRig?.hasAnimation) {
+        this.dynMesh = evaluateGlbAnimation(this.glbRig, this.lastSimClockSec, true);
+      } else {
+        this.dynMesh = null;
+      }
+      return;
+    }
+
     const mb = createMeshBuilder();
-    const px = this.player.x, pz = this.player.z;
-    const py = Math.max(this.terrainHeight(px, pz), this.player.y - 1.55);
-    // Explorer avatar silhouette
-    mb.addCylinder(px, py + 0.75, pz, 0.32, 1.1, [0.22, 0.58, 0.86], 10);
-    mb.addSphere(px, py + 1.5, pz, 0.26, 0.26, 0.26, [0.92, 0.82, 0.72], 10, 8);
-    // Autonomous orbiting world droid beacon
-    const a = this.moverAngle + simClockSec * 0.45;
-    const mx = Math.cos(a) * 6.5, mz = Math.sin(a) * 6.5;
-    const my = this.terrainHeight(mx, mz) + 1.4 + 0.25 * Math.sin(simClockSec * 2.0);
-    mb.addSphere(mx, my, mz, 0.42, 0.42, 0.42, [0.95, 0.58, 0.18], 10, 8);
-    this.dynMesh = mb.finish(1);
+    const t = this.lastSimClockSec;
+    const hFn = (x, z) => this.terrainHeight(x, z);
+
+    // 1. Articulated 22-joint Explorer Avatar with analytic 2-bone Foot IK & flowing cape:
+    const px = this.stageMode === "blank" ? -2.8 : this.player.x;
+    const pz = this.stageMode === "blank" ? 2.8 : this.player.z;
+    const baseG = hFn(px, pz);
+    const py = this.stageMode === "blank" ? 0.20 : Math.max(baseG, this.player.y - 1.55);
+    const explorerPose = evaluateHumanoid22Pose({
+      x: px,
+      z: pz,
+      groundY: py,
+      yaw: this.stageMode === "blank" ? 0.65 : this.player.facingYaw,
+      speed: this.stageMode === "blank" ? 0 : this.player.speed,
+      vy: this.player.vy,
+      airborne: this.stageMode === "blank" ? false : this.player.airborne,
+      timeSec: t,
+      phaseOffset: 0,
+      gesture: this.stageMode === "blank" ? "inspect" : "idle",
+      terrainHeightFn: hFn,
+    });
+    emitArticulatedCharacter(mb, explorerPose, "explorer");
+
+    // 2. World NPCs (22-joint articulated rigs patrolling terrain with Foot IK & directives):
+    if (this.stageMode === "domain") {
+      const pack = DOMAIN_PACKS[this.domainIdx] || DOMAIN_PACKS[0];
+      pack.npcs.forEach((npc, idx) => {
+        const st = evaluateNpcState(npc, idx, t, this.player, hFn);
+        const npcPose = evaluateHumanoid22Pose({
+          x: st.x,
+          z: st.z,
+          groundY: st.groundY,
+          yaw: st.yaw,
+          speed: st.speed,
+          timeSec: t,
+          phaseOffset: (idx + 1) * 2.1,
+          gesture: st.gesture,
+          terrainHeightFn: hFn,
+        });
+        emitArticulatedCharacter(mb, npcPose, npc.style || "harbor-pilot");
+      });
+    }
+
+    // 3. Autonomous Gyroscopic Sentinel Patrol Drone (metallic rings + pulsing emissive core):
+    const a = this.moverAngle + t * 0.45;
+    const orbitR = this.stageMode === "blank" ? 4.8 : 6.5;
+    const mx = Math.cos(a) * orbitR;
+    const mz = Math.sin(a) * orbitR;
+    const my = hFn(mx, mz) + (this.stageMode === "blank" ? 1.85 : 2.15) + 0.24 * Math.sin(t * 2.2);
+    const droneAccent = this.domainIdx === 3 ? matMetal(0.72, 0.76, 0.84) : matMetal(0.92, 0.72, 0.28);
+    const droneCore = this.domainIdx === 3 ? matEmissive(0.98, 0.44, 0.22) : matEmissive(0.24, 0.90, 0.98);
+    addSentinelDrone(mb, mx, my, mz, -a, t, droneAccent, droneCore);
+
+    // 4. World-specific dynamic living mechanisms (Fresnel lighthouse, sailboats, seabirds, armillary, fireflies, plasma rings):
+    emitWorldDynamicMechanisms(mb, this.stageMode, this.domainIdx, t, hFn);
+
+    this.dynMesh = mb.finish(this.dynEpoch);
   }
 
   configureInstanced(count) {
@@ -386,7 +359,7 @@ export class OmegaSceneState {
       return;
     }
     const mb = createMeshBuilder();
-    mb.addBox(0, 0.5, 0, 0.6, 1.0, 0.6, [0.42, 0.72, 0.54]);
+    mb.addBox(0, 0.5, 0, 0.6, 1.0, 0.6, [2.42, 0.72, 0.54]);
     const base = mb.finish(this.instEpoch);
     const data = new Float32Array(this.instCount * 16);
     const side = Math.ceil(Math.sqrt(this.instCount));
@@ -395,8 +368,10 @@ export class OmegaSceneState {
       const gz = (Math.floor(i / side) - side * 0.5) * 1.4;
       const gy = this.terrainHeight(gx, gz);
       const o = i * 16;
-      data[o + 0] = 1; data[o + 5] = 1; data[o + 10] = 1; data[o + 15] = 1;
-      data[o + 12] = gx; data[o + 13] = gy; data[o + 14] = gz;
+      data[o + 0] = 1; data[o + 3] = 1;
+      data[o + 5] = 1; data[o + 7] = 1;
+      data[o + 10] = 1; data[o + 11] = 1;
+      data[o + 12] = gx; data[o + 13] = gy; data[o + 14] = gz; data[o + 15] = 1;
     }
     this.instMesh = { ...base, instCount: this.instCount, data };
   }
@@ -420,13 +395,13 @@ export class OmegaSceneState {
     let ex = target[0] + Math.sin(yaw) * cp * dist;
     let ey = target[1] + sp * dist;
     let ez = target[2] + Math.cos(yaw) * cp * dist;
-    const minGround = this.terrainHeight(ex, ez) + 0.65;
+    const minGround = Math.max(-0.1, this.terrainHeight(ex, ez)) + 0.65;
     let obstructed = false;
     if (ey < minGround) {
       ey = minGround;
       obstructed = true;
     }
-    const clearanceMm = Math.max(0, Math.round((ey - this.terrainHeight(ex, ez)) * 1000));
+    const clearanceMm = Math.max(0, Math.round((ey - Math.max(-0.32, this.terrainHeight(ex, ez))) * 1000));
     return {
       eye: [ex, ey, ez],
       lookTarget: target,
@@ -449,17 +424,31 @@ export class OmegaSceneState {
     const spd = 6.2 * (speedScale || 1.0);
     const fx = Math.sin(lookAzimuth), fz = Math.cos(lookAzimuth);
     const rx = Math.cos(lookAzimuth), rz = -Math.sin(lookAzimuth);
-    this.player.x += (fx * fwd + rx * strafe) * spd * dt;
-    this.player.z += (fz * fwd + rz * strafe) * spd * dt;
-    const groundY = this.terrainHeight(this.player.x, this.player.z) + 1.55;
-    if (jump && Math.abs(this.player.y - groundY) < 0.08) {
-      this.player.vy = 5.6;
+    const vx = (fx * fwd + rx * strafe) * spd;
+    const vz = (fz * fwd + rz * strafe) * spd;
+    this.player.vx = vx;
+    this.player.vz = vz;
+    this.player.speed = Math.hypot(vx, vz);
+    if (this.player.speed > 0.15) {
+      const targetYaw = Math.atan2(vx, vz);
+      let diff = targetYaw - this.player.facingYaw;
+      while (diff > Math.PI) diff -= Math.PI * 2;
+      while (diff < -Math.PI) diff += Math.PI * 2;
+      this.player.facingYaw += diff * Math.min(1, dt * 12.0);
+    }
+    this.player.x += vx * dt;
+    this.player.z += vz * dt;
+    const groundY = Math.max(-0.28, this.terrainHeight(this.player.x, this.player.z)) + 1.55;
+    if (jump && Math.abs(this.player.y - groundY) < 0.12) {
+      this.player.vy = 5.8;
+      this.player.airborne = true;
     }
     this.player.vy -= 14.5 * dt;
     this.player.y += this.player.vy * dt;
     if (this.player.y <= groundY) {
       this.player.y = groundY;
       this.player.vy = 0;
+      this.player.airborne = false;
     }
     this.moverAngle += dt * 0.45;
   }
@@ -492,7 +481,7 @@ export class OmegaSceneState {
       this.objects = Array.isArray(parsed.objects) ? parsed.objects : [];
       this.nextObjId = this.objects.reduce((m, o) => Math.max(m, (o.id | 0) + 1), 1);
       this.rebuildStatic();
-      this.rebuildDynamic(0);
+      this.rebuildDynamic(this.lastSimClockSec);
       return true;
     } catch {
       return false;
@@ -520,112 +509,39 @@ export class OmegaSceneState {
   }
 }
 
-// Pure Drake GLB 2.0 binary parser -> split mesh views (zero third-party Rust gltf crate)
+// Pure Drake GLB 2.0 binary parser with full keyframe & LBS skeletal rig extraction:
 export function parseGlbToMesh(rawBytes, appendTo = null) {
-  if (!(rawBytes instanceof Uint8Array) || rawBytes.byteLength < 20) return null;
-  const dv = new DataView(rawBytes.buffer, rawBytes.byteOffset, rawBytes.byteLength);
-  if (dv.getUint32(0, true) !== 0x46546c67) return null;
-  const jsonLen = dv.getUint32(12, true);
-  if (dv.getUint32(16, true) !== 0x4e4f534a || 20 + jsonLen > rawBytes.byteLength) return null;
-  let gltf;
-  try {
-    gltf = JSON.parse(decoder.decode(rawBytes.subarray(20, 20 + jsonLen)));
-  } catch {
-    return null;
-  }
-  const binHdr = 20 + jsonLen;
-  if (binHdr + 8 > rawBytes.byteLength || dv.getUint32(binHdr + 4, true) !== 0x004e4942) return null;
-  const binLen = dv.getUint32(binHdr, true);
-  const binOff = binHdr + 8;
-  const bin = rawBytes.subarray(binOff, Math.min(rawBytes.byteLength, binOff + binLen));
-  const bdv = new DataView(bin.buffer, bin.byteOffset, bin.byteLength);
-
-  const accessors = gltf.accessors || [];
-  const bufferViews = gltf.bufferViews || [];
-  const meshes = gltf.meshes || [];
-  const materials = gltf.materials || [];
-
-  const readAccessor = (accIdx) => {
-    const acc = accessors[accIdx];
-    if (!acc) return null;
-    const bv = bufferViews[acc.bufferView];
-    if (!bv) return null;
-    const compCount = acc.type === "SCALAR" ? 1 : acc.type === "VEC2" ? 2 : acc.type === "VEC3" ? 3 : acc.type === "VEC4" ? 4 : 1;
-    const compBytes = acc.componentType === 5126 || acc.componentType === 5125 ? 4 : acc.componentType === 5123 || acc.componentType === 5122 ? 2 : 1;
-    const stride = bv.byteStride || (compCount * compBytes);
-    const start = (bv.byteOffset || 0) + (acc.byteOffset || 0);
-    const out = acc.componentType === 5126 ? new Float32Array(acc.count * compCount) : new Uint32Array(acc.count * compCount);
-    for (let i = 0; i < acc.count; i++) {
-      const base = start + i * stride;
-      for (let c = 0; c < compCount; c++) {
-        const o = base + c * compBytes;
-        if (o + compBytes > bin.byteLength) continue;
-        if (acc.componentType === 5126) out[i * compCount + c] = bdv.getFloat32(o, true);
-        else if (acc.componentType === 5125) out[i * compCount + c] = bdv.getUint32(o, true);
-        else if (acc.componentType === 5123) out[i * compCount + c] = bdv.getUint16(o, true);
-        else out[i * compCount + c] = bdv.getUint8(o);
-      }
-    }
-    return out;
-  };
-
-  const posAll = appendTo ? Array.from(appendTo.pos) : [];
-  const normAll = appendTo ? Array.from(appendTo.norm) : [];
-  const colAll = appendTo ? Array.from(appendTo.col) : [];
-  const uvAll = appendTo ? Array.from(appendTo.uv) : [];
-  const idxAll = appendTo ? Array.from(appendTo.idx) : [];
-
-  for (const mesh of meshes) {
-    for (const prim of (mesh.primitives || [])) {
-      const pArr = readAccessor(prim.attributes?.POSITION);
-      if (!pArr || !pArr.length) continue;
-      const nArr = prim.attributes?.NORMAL != null ? readAccessor(prim.attributes.NORMAL) : null;
-      const tArr = prim.attributes?.TEXCOORD_0 != null ? readAccessor(prim.attributes.TEXCOORD_0) : null;
-      const iArr = prim.indices != null ? readAccessor(prim.indices) : null;
-      const baseColor = materials[prim.material]?.pbrMetallicRoughness?.baseColorFactor || [0.78, 0.80, 0.84, 1.0];
-      const vBase = posAll.length / 3;
-      const vCount = pArr.length / 3;
-      for (let v = 0; v < vCount; v++) {
-        posAll.push(pArr[v * 3], pArr[v * 3 + 1], pArr[v * 3 + 2]);
-        normAll.push(nArr ? nArr[v * 3] : 0, nArr ? nArr[v * 3 + 1] : 1, nArr ? nArr[v * 3 + 2] : 0);
-        colAll.push(baseColor[0], baseColor[1], baseColor[2]);
-        uvAll.push(tArr ? tArr[v * 2] : 0, tArr ? tArr[v * 2 + 1] : 0);
-      }
-      if (iArr) {
-        for (let k = 0; k < iArr.length; k++) idxAll.push(vBase + iArr[k]);
-      } else {
-        for (let k = 0; k < vCount; k++) idxAll.push(vBase + k);
-      }
-    }
-  }
-  if (!idxAll.length) return null;
-
-  // Normalize scale & center onto stage cleanly if fresh import
+  const rig = parseGlbRig(rawBytes);
+  if (!rig) return null;
+  const evaluated = evaluateGlbAnimation(rig, 0, !appendTo);
   if (!appendTo) {
-    let minX = Infinity, minY = Infinity, minZ = Infinity, maxX = -Infinity, maxY = -Infinity, maxZ = -Infinity;
-    for (let i = 0; i < posAll.length; i += 3) {
-      minX = Math.min(minX, posAll[i]); maxX = Math.max(maxX, posAll[i]);
-      minY = Math.min(minY, posAll[i + 1]); maxY = Math.max(maxY, posAll[i + 1]);
-      minZ = Math.min(minZ, posAll[i + 2]); maxZ = Math.max(maxZ, posAll[i + 2]);
-    }
-    const cx = (minX + maxX) * 0.5, cz = (minZ + maxZ) * 0.5;
-    const span = Math.max(0.001, maxX - minX, maxY - minY, maxZ - minZ);
-    const scale = 6.5 / span;
-    for (let i = 0; i < posAll.length; i += 3) {
-      posAll[i] = (posAll[i] - cx) * scale;
-      posAll[i + 1] = (posAll[i + 1] - minY) * scale;
-      posAll[i + 2] = (posAll[i + 2] - cz) * scale;
-    }
+    return { ...evaluated, rig, hasAnimation: rig.hasAnimation };
   }
-
+  // Compose/append onto existing mesh:
+  const vBase = appendTo.pos.length / 3;
+  const pos = new Float32Array(appendTo.pos.length + evaluated.pos.length);
+  pos.set(appendTo.pos, 0);
+  // Offset composed asset cleanly beside the existing stage geometry:
+  for (let i = 0; i < evaluated.pos.length; i += 3) {
+    pos[appendTo.pos.length + i] = evaluated.pos[i] + 5.2;
+    pos[appendTo.pos.length + i + 1] = evaluated.pos[i + 1];
+    pos[appendTo.pos.length + i + 2] = evaluated.pos[i + 2];
+  }
+  const norm = new Float32Array(appendTo.norm.length + evaluated.norm.length);
+  norm.set(appendTo.norm, 0); norm.set(evaluated.norm, appendTo.norm.length);
+  const col = new Float32Array(appendTo.col.length + evaluated.col.length);
+  col.set(appendTo.col, 0); col.set(evaluated.col, appendTo.col.length);
+  const uv = new Float32Array(appendTo.uv.length + evaluated.uv.length);
+  uv.set(appendTo.uv, 0); uv.set(evaluated.uv, appendTo.uv.length);
+  const idx = new Uint32Array(appendTo.idx.length + evaluated.idx.length);
+  idx.set(appendTo.idx, 0);
+  for (let k = 0; k < evaluated.idx.length; k++) idx[appendTo.idx.length + k] = vBase + evaluated.idx[k];
   return {
-    epoch: 1,
-    pos: new Float32Array(posAll),
-    norm: new Float32Array(normAll),
-    col: new Float32Array(colAll),
-    uv: new Float32Array(uvAll),
-    idx: new Uint32Array(idxAll),
-    tris: Math.floor(idxAll.length / 3),
+    epoch: (appendTo.epoch || 1) + 1,
+    pos, norm, col, uv, idx,
+    tris: Math.floor(idx.length / 3),
+    rig: null,
+    hasAnimation: false,
   };
 }
 

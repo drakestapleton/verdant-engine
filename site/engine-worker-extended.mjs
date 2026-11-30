@@ -197,7 +197,9 @@ export async function handleExtendedWorkerMessage(msg, ctx) {
     const pack = DOMAIN_PACKS[domainIdx];
     scene.domainIdx = domainIdx;
     scene.stageMode = "domain";
+    scene.glbRig = null;
     scene.seed = BigInt(pack.seed);
+    scene.player = { x: 0.0, y: scene.terrainHeight(0, 6.0) + 1.55, z: 6.0, vy: 0.0, vx: 0.0, vz: 0.0, speed: 0.0, facingYaw: Math.PI, airborne: false };
     scene.anchor = [...pack.anchor];
     scene.anchorActive = true;
     scene.camMode = 1;
@@ -233,10 +235,12 @@ export async function handleExtendedWorkerMessage(msg, ctx) {
     if (msg.kind === "studio-load-blank") {
       scene.stageMode = "blank";
       scene.customMesh = null;
-      scene.anchor = [0, 1.2, 0];
+      scene.glbRig = null;
+      scene.anchor = [0, 1.4, 0];
       scene.anchorActive = true;
       scene.camMode = 1;
       scene.pose = { yaw: 460, pitch: 310, distMm: 15500, aspectMilli: scene.pose.aspectMilli };
+      scene.rebuildDynamic(msg.simClockSec || 0);
       resId = 1;
     } else if (msg.kind === "studio-add-object") {
       const id = scene.nextObjId++;
@@ -289,6 +293,7 @@ export async function handleExtendedWorkerMessage(msg, ctx) {
     const npcIdx = Math.max(0, Math.min(pack.npcs.length - 1, msg.npcIdx | 0));
     const labels = ["Patrol perimeter", "Inspect beacon", "Escort explorer", "Hold station"];
     const dIdx = Math.max(0, msg.directiveIdx | 0) % labels.length;
+    pack.npcs[npcIdx].directiveIdx = dIdx;
     pack.npcs[npcIdx].directive = labels[dIdx];
     scene.rebuildDynamic(msg.simClockSec || 0);
     const cam = scene.solveCamera();

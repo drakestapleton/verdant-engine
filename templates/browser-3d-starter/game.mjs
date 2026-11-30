@@ -28,8 +28,8 @@ const CSM_FAR_METERS = PRISM_CSM_SPLIT_METERS[3];
 
 const LOD3_SPEC = {
   rank: PRISM_MAX_LOD_RANK,
-  sky: [0.18, 0.30, 0.38],
-  fog: [0.30, 0.40, 0.44],
+  sky: [0.24, 0.52, 0.78],
+  fog: [0.58, 0.72, 0.80],
 };
 
 // 3 Relay Beacons placed across Citadel courtyard, Stone Arch Bridge, and North Terrace:
@@ -64,7 +64,7 @@ for (let t = 0; t < 8; t++) {
     OCTA_NORM[b + k * 3] = nx;
     OCTA_NORM[b + k * 3 + 1] = ny;
     OCTA_NORM[b + k * 3 + 2] = nz;
-    OCTA_COL[b + k * 3] = 2.92;
+    OCTA_COL[b + k * 3] = 3.96;
     OCTA_COL[b + k * 3 + 1] = 0.88;
     OCTA_COL[b + k * 3 + 2] = 0.72;
     OCTA_IDX[t * 3 + k] = t * 3 + k;
@@ -112,6 +112,7 @@ let beaconsHarmonized = [false, false, false];
 let beaconWorldPositions = [];
 let beaconEpoch = 1;
 let runSeconds = 0;
+let titleClock = 0;
 let droneDeflections = 0;
 let chronicleIdx = 0;
 let chronicleSupply = 12;
@@ -219,7 +220,7 @@ function resetArenaRun(enterPlaying = true) {
   scene.lodRank = PRISM_MAX_LOD_RANK;
   scene.stageMode = "domain";
   scene.domainIdx = Math.max(0, Math.min(DOMAIN_PACKS.length - 1, activeWorldDomainIdx));
-  scene.player = { x: 0.0, y: scene.terrainHeight(0, 6.0) + 1.55, z: 6.0, vy: 0.0 };
+  scene.player = { x: 0.0, y: scene.terrainHeight(0, 6.0) + 1.55, z: 6.0, vy: 0.0, vx: 0.0, vz: 0.0, speed: 0.0, facingYaw: Math.PI, airborne: false };
   scene.moverAngle = 0.0;
   scene.rebuildStatic();
   scene.rebuildDynamic(0);
@@ -407,9 +408,11 @@ function loop(now) {
   const dtMicros = Math.round(dt * 1_000_000) >>> 0;
 
   if (gameState === "title") {
+    titleClock += dt;
     scene.applyCameraIntent(Math.round((dragYaw + dt * 0.22) * 1000) | 0, Math.round(dragPitch * 1000) | 0, 0, aspectMilli);
     dragYaw = 0;
     dragPitch = 0;
+    scene.rebuildDynamic(titleClock);
   } else if (gameState === "playing") {
     runSeconds += dt;
     scene.applyCameraIntent(Math.round(dragYaw * 1000) | 0, Math.round(dragPitch * 1000) | 0, 0, aspectMilli);

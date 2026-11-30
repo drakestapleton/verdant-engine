@@ -24,8 +24,8 @@ export async function createPureOmegaRuntime() {
     callOmegaApi("cartridge", {}),
   ]);
 
-  // 8 MiB linear buffer holding split mesh views, IO/AUX slabs, and 16x16 tile RGBA framebuffer:
-  const buf = new ArrayBuffer(8 * 1024 * 1024);
+  // 16 MiB linear buffer holding rich procedural split mesh views, IO/AUX slabs, and 16x16 tile RGBA framebuffer:
+  const buf = new ArrayBuffer(16 * 1024 * 1024);
   const u8 = new Uint8Array(buf);
   const f32 = new Float32Array(buf);
   const u32 = new Uint32Array(buf);
@@ -33,21 +33,21 @@ export async function createPureOmegaRuntime() {
 
   // Fixed non-overlapping slab offsets (4-byte aligned):
   const OFF_S_POS  = 64;
-  const OFF_S_NORM = 1 * 1024 * 1024;
-  const OFF_S_COL  = 2 * 1024 * 1024;
-  const OFF_S_IDX  = 3 * 1024 * 1024;
-  const OFF_D_POS  = 4 * 1024 * 1024;
-  const OFF_D_NORM = 4 * 1024 * 1024 + 256 * 1024;
-  const OFF_D_COL  = 4 * 1024 * 1024 + 512 * 1024;
-  const OFF_D_IDX  = 4 * 1024 * 1024 + 768 * 1024;
-  const OFF_I_POS  = 5 * 1024 * 1024;
-  const OFF_I_NORM = 5 * 1024 * 1024 + 64 * 1024;
-  const OFF_I_COL  = 5 * 1024 * 1024 + 128 * 1024;
-  const OFF_I_IDX  = 5 * 1024 * 1024 + 192 * 1024;
-  const OFF_I_DATA = 5 * 1024 * 1024 + 256 * 1024;
-  const OFF_IO     = 6 * 1024 * 1024;
-  const OFF_AUX    = 6 * 1024 * 1024 + 512 * 1024;
-  const OFF_FB     = 7 * 1024 * 1024;
+  const OFF_S_NORM = 2 * 1024 * 1024;
+  const OFF_S_COL  = 4 * 1024 * 1024;
+  const OFF_S_IDX  = 6 * 1024 * 1024;
+  const OFF_D_POS  = 8 * 1024 * 1024;
+  const OFF_D_NORM = 9 * 1024 * 1024;
+  const OFF_D_COL  = 10 * 1024 * 1024;
+  const OFF_D_IDX  = 11 * 1024 * 1024;
+  const OFF_I_POS  = 12 * 1024 * 1024;
+  const OFF_I_NORM = 12 * 1024 * 1024 + 128 * 1024;
+  const OFF_I_COL  = 12 * 1024 * 1024 + 256 * 1024;
+  const OFF_I_IDX  = 12 * 1024 * 1024 + 384 * 1024;
+  const OFF_I_DATA = 12 * 1024 * 1024 + 512 * 1024;
+  const OFF_IO     = 13 * 1024 * 1024;
+  const OFF_AUX    = 14 * 1024 * 1024;
+  const OFF_FB     = 15 * 1024 * 1024;
 
   let ioLen = 0;
   let auxLen = 0;

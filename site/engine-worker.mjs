@@ -319,7 +319,9 @@ self.onmessage = async ({ data: msg }) => {
         cam = scene.solveCamera();
       }
 
-      const stats = drawScene(cam.eye, cam.lookTarget, lod, msg.simClockSec || 0, Boolean(msg.stepPhysics), targetW, targetH, false);
+      const simT = msg.simClockSec || 0;
+      const needsDyn = Boolean(msg.stepPhysics) || Math.abs(simT - scene.lastSimClockSec) > 0.0005 || Boolean(scene.glbRig?.hasAnimation);
+      const stats = drawScene(cam.eye, cam.lookTarget, lod, simT, needsDyn, targetW, targetH, false);
       const frameMicros = Math.max(50, Math.round((performance.now() - tStart) * 1000));
       emaFrameMicros = Math.round(emaFrameMicros * 0.85 + frameMicros * 0.15);
       const scalePermille = emaFrameMicros > 14000 ? 850 : 1000;
@@ -422,8 +424,10 @@ self.onmessage = async ({ data: msg }) => {
         return;
       }
       scene.customMesh = mesh;
+      scene.glbRig = mesh.rig || null;
       scene.stageMode = "glb";
       scene.rebuildStatic();
+      scene.rebuildDynamic(0);
       scene.anchor = [0, 2.2, 0];
       scene.anchorActive = true;
       scene.pose = { yaw: 420, pitch: 260, distMm: 12500, aspectMilli: scene.pose.aspectMilli };
@@ -449,7 +453,7 @@ self.onmessage = async ({ data: msg }) => {
             metallicRoughness: Boolean(browserPbrTex?.metallicRoughness),
             normal: Boolean(browserPbrTex?.normal),
             emissive: Boolean(browserPbrTex?.emissive),
-            hasAnimation: false,
+            hasAnimation: Boolean(mesh.hasAnimation),
             atlasTileCount: 16,
           },
           meshletTelemetry: {
@@ -467,8 +471,10 @@ self.onmessage = async ({ data: msg }) => {
 
     if (msg.kind === "reset-glb") {
       scene.customMesh = null;
+      scene.glbRig = null;
       scene.stageMode = "blank";
       scene.rebuildStatic();
+      scene.rebuildDynamic(0);
       if (renderer) {
         renderer._browserPbrTexActive = false;
         renderer.setTex?.(1, null, 0, 0, 0);
