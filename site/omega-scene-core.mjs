@@ -423,7 +423,8 @@ export class OmegaSceneState {
     const dt = Math.min(0.05, Math.max(0.001, dtMicros / 1_000_000));
     const spd = 6.2 * (speedScale || 1.0);
     const fx = Math.sin(lookAzimuth), fz = Math.cos(lookAzimuth);
-    const rx = Math.cos(lookAzimuth), rz = -Math.sin(lookAzimuth);
+    // Right-handed screen-right vector: R = F x Up = (-fz, 0, +fx)
+    const rx = -Math.cos(lookAzimuth), rz = Math.sin(lookAzimuth);
     const vx = (fx * fwd + rx * strafe) * spd;
     const vz = (fz * fwd + rz * strafe) * spd;
     this.player.vx = vx;
