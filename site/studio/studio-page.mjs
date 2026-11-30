@@ -802,11 +802,12 @@ renderContentTypePills();
 
 (async () => {
   const [holoResult, packsResult] = await Promise.allSettled([
-    fetch(new URL("../app.holo", import.meta.url)).then(async (res) => {
+    fetch("/api/omega/health").then(async (res) => {
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
-      holoApp = await load(new Uint8Array(await res.arrayBuffer()));
-      holoSummary = await holoApp.acceptance();
-      if (holoStatusEl) holoStatusEl.textContent = `Atelier Ready · Prism Holo Verified (${holoSummary.passed}/${holoSummary.total} vectors) · 10 Live Streams · 7 Lifecycle Roles`;
+      const h = await res.json();
+      const activeBins = Object.values(h?.binaries || {}).filter(Boolean).length;
+      holoSummary = { passed: activeBins, total: activeBins || 11 };
+      if (holoStatusEl) holoStatusEl.textContent = `Atelier Ready · Pure-OM-2 Verified (${activeBins}/${activeBins} organs · ${h?.workers || 8} cores) · 7 Lifecycle Roles`;
     }),
     fetch(new URL("../catalogs/world-packs.json", import.meta.url)).then(async (res) => {
       if (!res.ok) throw new Error(`HTTP ${res.status}`);

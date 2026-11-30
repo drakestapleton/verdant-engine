@@ -10,6 +10,7 @@ import {
   PRISM_PORTABLE_UORC_BYTES,
   PRISM_TILE_EDGE_PIXELS,
 } from "../prism-bridge-meta.mjs";
+import { createPureOmegaRuntime } from "../omega-runtime-adapter.mjs";
 import {
   createBestRenderer,
   mat4LookAt,
@@ -801,22 +802,14 @@ async function boot() {
     }
   }
 
-  const [wasmResp, streamResp] = await Promise.all([
-    fetch(new URL("../verdant-uorc.wasm", import.meta.url)),
+  const [pureRuntime, streamResp] = await Promise.all([
+    createPureOmegaRuntime(),
     fetch(new URL("../scene-stream.uorc", import.meta.url)),
   ]);
-  if (!wasmResp.ok) {
-    throw new Error(`Asset HTTP error: verdant-uorc.wasm answered ${wasmResp.status}`);
-  }
-  const [wasmBuf, streamBuf] = await Promise.all([
-    wasmResp.arrayBuffer(),
-    streamResp.ok ? streamResp.arrayBuffer() : Promise.resolve(new ArrayBuffer(0)),
-  ]);
+  const streamBuf = streamResp.ok ? await streamResp.arrayBuffer() : new ArrayBuffer(0);
   uorcStreamBytes = streamBuf.byteLength > 0 ? new Uint8Array(streamBuf) : null;
 
-  wasmCompiledModule = await WebAssembly.compile(wasmBuf);
-  const instance = await WebAssembly.instantiate(wasmCompiledModule, {});
-  wasm = instance.exports;
+  wasm = pureRuntime;
   wasm.verdant_wasm_init(BigInt(PRISM_DEFAULT_WORLD_SEED));
   const csmSplits = [0, 1, 2, 3].map((i) => wasm.verdant_wasm_csm_split_meters(0.25, CSM_FAR_METERS, i));
   renderer?.setCsmSplits?.(csmSplits);

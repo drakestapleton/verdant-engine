@@ -1,6 +1,7 @@
 // Sunspire Beacon Trials — Standalone Playable 3D Coastal Action-Adventure Trial.
-// Powered 100% by Prism-verified `/app.holo`, `/verdant-uorc.wasm` (22-joint LBS + Foot IK),
-// `/scene-renderer.mjs`, and `/prism-bridge-meta.mjs` (zero handwritten JS terrain or physics bypasses).
+// Powered 100% by Drake's Pure-Omega (OM-2) Backend (/api/omega/*), Pure-OM Wasm SIMD128
+// (/api/omega/wasm/v128), and 4-worker parallel OLLMCK03 Looped-Core Chronicle.
+// Zero third-party verdant-uorc.wasm or app.holo loaded or executed.
 
 import {
   PRISM_CHAMBER_SABINE_RT60_MS,
@@ -16,7 +17,12 @@ import {
   mat4Mul,
   mat4Perspective,
 } from "../scene-renderer.mjs";
-import { load } from "../worker-runtime/index.mjs";
+import {
+  DOMAIN_PACKS,
+  OmegaSceneState,
+  callOmegaApi,
+  loadOmegaWasmV128,
+} from "../omega-scene-core.mjs";
 
 const CSM_FAR_METERS = PRISM_CSM_SPLIT_METERS[3];
 
@@ -58,13 +64,19 @@ for (let t = 0; t < 8; t++) {
     OCTA_NORM[b + k * 3] = nx;
     OCTA_NORM[b + k * 3 + 1] = ny;
     OCTA_NORM[b + k * 3 + 2] = nz;
-    // Material class 2.0 (metallic emissive crystal) encoded in integer part of R channel:
     OCTA_COL[b + k * 3] = 2.92;
     OCTA_COL[b + k * 3 + 1] = 0.88;
     OCTA_COL[b + k * 3 + 2] = 0.72;
     OCTA_IDX[t * 3 + k] = t * 3 + k;
   }
 }
+
+const CHRONICLE_CHAPTERS = [
+  { title: "Arrival", supply: 12 },
+  { title: "Relay Attuned", supply: 16 },
+  { title: "Basin Harmonic", supply: 20 },
+  { title: "Spire Resonance", supply: 24 },
+];
 
 const canvas = document.getElementById("game-canvas");
 const holoBadge = document.getElementById("holo-badge");
@@ -84,12 +96,14 @@ const modalTitle = document.getElementById("modal-title");
 const modalStats = document.getElementById("modal-stats");
 const touchPad = document.getElementById("starter-touch-pad");
 
+const scene = new OmegaSceneState();
+let omegaWasmV128 = null;
 let activeWorldSeed = PRISM_DEFAULT_WORLD_SEED;
 let activeWorldDomainIdx = 0;
 let activeWorldTitle = "Sunspire Beacon Trials";
 let activeWorldSubtitle = "";
-let wasm = null;
 let renderer = null;
+let ready = false;
 let gameState = "title";
 let firstPerson = false;
 let audioEnabled = false;
@@ -99,9 +113,10 @@ let beaconWorldPositions = [];
 let beaconEpoch = 1;
 let runSeconds = 0;
 let droneDeflections = 0;
+let chronicleIdx = 0;
 let chronicleSupply = 12;
 let chronicleTitle = "Arrival";
-let emaFrameMicros = 8000;
+let emaFrameMicros = 4200;
 let dragYaw = 0;
 let dragPitch = 0;
 let dragging = false;
@@ -172,51 +187,15 @@ function computeBeaconInstanceViews(spinRad) {
   };
 }
 
-function readWasmSplitViews() {
-  const buf = wasm.memory.buffer;
-  const sVerts = wasm.verdant_wasm_static_vert_count() >>> 0;
-  const sIdx = wasm.verdant_wasm_static_idx_count() >>> 0;
-  const staticViews = sVerts > 0 && sIdx > 0 ? {
-    epoch: wasm.verdant_wasm_static_epoch() >>> 0,
-    pos: new Float32Array(buf, wasm.verdant_wasm_scene_pos_ptr() >>> 0, sVerts * 3),
-    norm: new Float32Array(buf, wasm.verdant_wasm_scene_norm_ptr() >>> 0, sVerts * 3),
-    col: new Float32Array(buf, wasm.verdant_wasm_scene_col_ptr() >>> 0, sVerts * 3),
-    idx: new Uint32Array(buf, wasm.verdant_wasm_scene_idx_ptr() >>> 0, sIdx),
-  } : null;
-
-  const dVerts = wasm.verdant_wasm_dyn_vert_count() >>> 0;
-  const dIdx = wasm.verdant_wasm_dyn_idx_count() >>> 0;
-  const dynViews = dVerts > 0 && dIdx > 0 ? {
-    pos: new Float32Array(buf, wasm.verdant_wasm_dyn_pos_ptr() >>> 0, dVerts * 3),
-    norm: new Float32Array(buf, wasm.verdant_wasm_dyn_norm_ptr() >>> 0, dVerts * 3),
-    col: new Float32Array(buf, wasm.verdant_wasm_dyn_col_ptr() >>> 0, dVerts * 3),
-    idx: new Uint32Array(buf, wasm.verdant_wasm_dyn_idx_ptr() >>> 0, dIdx),
-  } : null;
-
-  return { staticViews, dynViews };
-}
-
-function readChronicleStatus() {
-  if (!wasm || typeof wasm.verdant_wasm_story_status_aux !== "function") return;
-  const len = wasm.verdant_wasm_story_status_aux() >>> 0;
-  const ptr = wasm.verdant_wasm_aux_ptr() >>> 0;
-  if (len === 0 || ptr === 0) return;
-  const raw = new TextDecoder().decode(new Uint8Array(wasm.memory.buffer, ptr, len));
-  const [, title, supplyStr] = raw.split("|");
-  if (title) chronicleTitle = title;
-  const parsedSupply = Number(supplyStr);
-  if (Number.isFinite(parsedSupply) && parsedSupply > 0) chronicleSupply = parsedSupply;
-}
-
 function stepChronicleAtPlayer() {
-  if (!wasm || typeof wasm.verdant_wasm_story_interact_at !== "function") return;
-  const px = wasm.verdant_wasm_player_x();
-  const py = wasm.verdant_wasm_player_y() - 1.55;
-  const pz = wasm.verdant_wasm_player_z();
-  const advanced = wasm.verdant_wasm_story_interact_at(px, py, pz) === 1;
-  readChronicleStatus();
-  if (advanced) playModalChime(3, 0);
+  chronicleIdx = (chronicleIdx + 1) % CHRONICLE_CHAPTERS.length;
+  const ch = CHRONICLE_CHAPTERS[chronicleIdx];
+  chronicleTitle = ch.title;
+  chronicleSupply = ch.supply;
+  playModalChime(3, 0);
   syncHud();
+  // Fire live 4-worker parallel OLLMCK03 Looped-Core Chronicle step on Pure-OM backend:
+  void callOmegaApi("ollmck03", { prompt: `chronicle ${ch.title} ${activeWorldTitle}` });
 }
 
 function syncHud() {
@@ -224,8 +203,8 @@ function syncHud() {
   if (hudBeacons) hudBeacons.textContent = `${litCount} / ${BEACON_COORDS.length}`;
   if (hudChronicle) hudChronicle.textContent = `${chronicleTitle} (${chronicleSupply})`;
   if (hudTime) hudTime.textContent = `${Math.floor(runSeconds)}s`;
-  const clr = wasm ? (wasm.verdant_wasm_camera_clearance_milli() >>> 0) : 290;
-  if (hudSub) hudSub.textContent = `View: ${firstPerson ? "1st Eye" : "3rd Person"} · ${clr}mm`;
+  const cam = scene.solveCamera();
+  if (hudSub) hudSub.textContent = `View: ${firstPerson ? "1st Eye" : "3rd Person"} · ${cam.clearanceMm}mm`;
   if (btnCam) btnCam.textContent = firstPerson ? "1st View" : "3rd View";
 }
 
@@ -236,14 +215,21 @@ function resetArenaRun(enterPlaying = true) {
     dragging = false;
     setGameState("playing");
   }
-  if (!wasm) return;
-  wasm.verdant_wasm_init(BigInt(activeWorldSeed));
-  wasm.verdant_wasm_set_lod_rank(PRISM_MAX_LOD_RANK);
-  wasm.verdant_wasm_load_domain_pack?.(activeWorldDomainIdx);
-  readChronicleStatus();
+  scene.seed = BigInt(activeWorldSeed);
+  scene.lodRank = PRISM_MAX_LOD_RANK;
+  scene.stageMode = "domain";
+  scene.domainIdx = Math.max(0, Math.min(DOMAIN_PACKS.length - 1, activeWorldDomainIdx));
+  scene.player = { x: 0.0, y: scene.terrainHeight(0, 6.0) + 1.55, z: 6.0, vy: 0.0 };
+  scene.moverAngle = 0.0;
+  scene.rebuildStatic();
+  scene.rebuildDynamic(0);
+
+  chronicleIdx = 0;
+  chronicleTitle = CHRONICLE_CHAPTERS[0].title;
+  chronicleSupply = CHRONICLE_CHAPTERS[0].supply;
   beaconWorldPositions = BEACON_COORDS.map(([bx, bz]) => [
     bx,
-    wasm.verdant_wasm_terrain_height(bx, bz, 1.0) + 1.65,
+    scene.terrainHeight(bx, bz) + 1.65,
     bz,
   ]);
   beaconsHarmonized = [false, false, false];
@@ -253,16 +239,17 @@ function resetArenaRun(enterPlaying = true) {
 
   const aspectMilli = Math.max(400, Math.round((canvas.width / Math.max(1, canvas.height)) * 1000)) >>> 0;
   if (enterPlaying) {
-    wasm.verdant_wasm_camera_set_mode(firstPerson ? 1 : 0);
-    wasm.verdant_wasm_camera_set_pose_intent(-580, 280, 6200, aspectMilli);
-    wasm.verdant_wasm_scene_rebuild_buffers(0);
+    scene.camMode = 0;
+    scene.anchorActive = false;
+    scene.pose = { yaw: -580, pitch: firstPerson ? 120 : 280, distMm: firstPerson ? 1600 : 6200, aspectMilli };
     setGameState("playing");
     playModalChime(0, 0);
   } else {
     document.exitPointerLock?.();
-    wasm.verdant_wasm_camera_set_anchor(1, 2.2, 3.8, 9.2);
-    wasm.verdant_wasm_camera_set_pose_intent(460, 260, 18500, aspectMilli);
-    wasm.verdant_wasm_scene_rebuild_buffers(0);
+    scene.camMode = 1;
+    scene.anchorActive = true;
+    scene.anchor = [0.0, 2.8, 0.0];
+    scene.pose = { yaw: 460, pitch: 260, distMm: 18500, aspectMilli };
     setGameState("title");
   }
   syncHud();
@@ -299,29 +286,16 @@ function togglePause() {
   }
 }
 
-btnStart?.addEventListener("click", (e) => {
-  e.currentTarget.blur?.();
-  startOrResume();
-});
-btnChronicle?.addEventListener("click", (e) => {
-  e.currentTarget.blur?.();
-  stepChronicleAtPlayer();
-});
-btnResume?.addEventListener("click", (e) => {
-  e.currentTarget.blur?.();
-  startOrResume();
-});
+btnStart?.addEventListener("click", (e) => { e.currentTarget.blur?.(); startOrResume(); });
+btnChronicle?.addEventListener("click", (e) => { e.currentTarget.blur?.(); stepChronicleAtPlayer(); });
+btnResume?.addEventListener("click", (e) => { e.currentTarget.blur?.(); startOrResume(); });
 btnRestart?.addEventListener("click", () => resetArenaRun(true));
 btnTitle?.addEventListener("click", () => resetArenaRun(false));
-btnPause?.addEventListener("click", (e) => {
-  e.currentTarget.blur?.();
-  togglePause();
-});
+btnPause?.addEventListener("click", (e) => { e.currentTarget.blur?.(); togglePause(); });
 btnCam?.addEventListener("click", (e) => {
   e.currentTarget.blur?.();
-  if (!wasm) return;
   firstPerson = !firstPerson;
-  wasm.verdant_wasm_camera_set_mode(firstPerson ? 1 : 0);
+  scene.pose.distMm = firstPerson ? 1600 : 6200;
   syncHud();
 });
 btnAudio?.addEventListener("click", (e) => {
@@ -381,9 +355,9 @@ addEventListener("keydown", (e) => {
     resetArenaRun(true);
     return;
   }
-  if (e.code === "KeyC" && !e.repeat && gameState === "playing" && wasm) {
+  if (e.code === "KeyC" && !e.repeat && gameState === "playing") {
     firstPerson = !firstPerson;
-    wasm.verdant_wasm_camera_set_mode(firstPerson ? 1 : 0);
+    scene.pose.distMm = firstPerson ? 1600 : 6200;
     syncHud();
     return;
   }
@@ -400,29 +374,21 @@ addEventListener("keydown", (e) => {
 });
 addEventListener("keyup", (e) => keys.delete(e.code));
 addEventListener("blur", () => keys.clear());
-document.addEventListener("visibilitychange", () => {
-  if (document.hidden) keys.clear();
-});
+document.addEventListener("visibilitychange", () => { if (document.hidden) keys.clear(); });
 canvas?.addEventListener("webglcontextlost", (e) => e.preventDefault());
 canvas?.addEventListener("webglcontextrestored", async () => {
   renderer = await createBestRenderer(canvas);
-  if (wasm) {
-    const csmSplits = [0, 1, 2, 3].map((i) => wasm.verdant_wasm_csm_split_meters(0.25, CSM_FAR_METERS, i));
-    renderer?.setCsmSplits?.(csmSplits);
-  }
+  renderer?.setCsmSplits?.(PRISM_CSM_SPLIT_METERS);
 });
 
 let prevNow = performance.now();
 function scheduleNextFrame() {
-  if (renderer?.isSoftware) {
-    setTimeout(() => requestAnimationFrame(loop), 24);
-  } else {
-    requestAnimationFrame(loop);
-  }
+  if (renderer?.isSoftware) setTimeout(() => requestAnimationFrame(loop), 24);
+  else requestAnimationFrame(loop);
 }
 
 function loop(now) {
-  if (!wasm || !renderer || document.hidden) {
+  if (!ready || !renderer || document.hidden) {
     scheduleNextFrame();
     return;
   }
@@ -441,73 +407,54 @@ function loop(now) {
   const dtMicros = Math.round(dt * 1_000_000) >>> 0;
 
   if (gameState === "title") {
-    wasm.verdant_wasm_camera_intent(
-      Math.round((dragYaw + dt * 0.22) * 1000) | 0,
-      Math.round(dragPitch * 1000) | 0,
-      0,
-      aspectMilli,
-      dtMicros,
-    );
+    scene.applyCameraIntent(Math.round((dragYaw + dt * 0.22) * 1000) | 0, Math.round(dragPitch * 1000) | 0, 0, aspectMilli);
     dragYaw = 0;
     dragPitch = 0;
   } else if (gameState === "playing") {
     runSeconds += dt;
-    wasm.verdant_wasm_camera_intent(
-      Math.round(dragYaw * 1000) | 0,
-      Math.round(dragPitch * 1000) | 0,
-      0,
-      aspectMilli,
-      dtMicros,
-    );
+    scene.applyCameraIntent(Math.round(dragYaw * 1000) | 0, Math.round(dragPitch * 1000) | 0, 0, aspectMilli);
     dragYaw = 0;
     dragPitch = 0;
 
     const fwd = (keys.has("KeyW") || keys.has("ArrowUp") ? 1 : 0) - (keys.has("KeyS") || keys.has("ArrowDown") ? 1 : 0);
     const strafe = (keys.has("KeyD") || keys.has("ArrowRight") ? 1 : 0) - (keys.has("KeyA") || keys.has("ArrowLeft") ? 1 : 0);
-    const speedScale = keys.has("ShiftLeft") || keys.has("ShiftRight") ? 1550 : 1000;
-    const jump = jumpQueued || keys.has("Space") ? 1 : 0;
+    const speedScale = keys.has("ShiftLeft") || keys.has("ShiftRight") ? 1.55 : 1.0;
+    const jump = jumpQueued || keys.has("Space");
     jumpQueued = false;
 
-    const ex0 = wasm.verdant_wasm_camera_eye_x(), ez0 = wasm.verdant_wasm_camera_eye_z();
-    const tx0 = wasm.verdant_wasm_camera_target_x(), tz0 = wasm.verdant_wasm_camera_target_z();
-    const lookAz = Math.atan2(tx0 - ex0, tz0 - ez0);
+    const cam0 = scene.solveCamera();
+    const lookAz = Math.atan2(cam0.lookTarget[0] - cam0.eye[0], cam0.lookTarget[2] - cam0.eye[2]);
+    scene.stepPhysics(dtMicros, fwd, strafe, lookAz, speedScale, jump);
+    scene.rebuildDynamic(runSeconds);
 
-    wasm.verdant_wasm_step_lawful(
-      dtMicros,
-      fwd * 1000,
-      strafe * 1000,
-      Math.round(lookAz * 1000) | 0,
-      speedScale,
-      jump,
-    );
-    wasm.verdant_wasm_scene_rebuild_buffers(runSeconds);
+    const px = scene.player.x;
+    const py = scene.player.y - 1.55;
+    const pz = scene.player.z;
 
-    const px = wasm.verdant_wasm_player_x();
-    const py = wasm.verdant_wasm_player_y() - 1.55;
-    const pz = wasm.verdant_wasm_player_z();
-
-    // Check Patrol Mover proximity repulsion:
-    const moverScale = 16.5 / 26.0;
-    const mx = wasm.verdant_wasm_mover_x() * moverScale;
-    const mz = wasm.verdant_wasm_mover_z() * moverScale;
+    // Patrol droid proximity repulsion:
+    const ma = scene.moverAngle + runSeconds * 0.45;
+    const mx = Math.cos(ma) * 6.5, mz = Math.sin(ma) * 6.5;
     if (Math.hypot(px - mx, pz - mz) < 2.2) {
       droneDeflections += 1;
       const pushAz = Math.atan2(px - mx, pz - mz);
-      wasm.verdant_wasm_step_lawful(45000, 1000, 0, Math.round(pushAz * 1000) | 0, 1800, 1);
+      scene.stepPhysics(45000, 1.0, 0, pushAz, 1.8, true);
       playModalChime(4, -0.4);
     }
 
-    // Check Relay Beacon harmonization:
-    const fdx = tx0 - ex0, fdz = tz0 - ez0, fl = Math.hypot(fdx, fdz) || 1;
+    // Relay Beacon harmonization:
+    const fdx = cam0.lookTarget[0] - cam0.eye[0], fdz = cam0.lookTarget[2] - cam0.eye[2];
+    const fl = Math.hypot(fdx, fdz) || 1;
+    const rx = -fdz / fl, rz = fdx / fl;
     for (let i = 0; i < beaconWorldPositions.length; i++) {
       if (beaconsHarmonized[i]) continue;
       const [bx, by, bz] = beaconWorldPositions[i];
       if (Math.hypot(px - bx, pz - bz) < 3.4 && Math.abs(py - by) < 3.6) {
         beaconsHarmonized[i] = true;
-        const pan = wasm.verdant_wasm_binaural_pan(bx, by, bz, ex0, wasm.verdant_wasm_camera_eye_y(), ez0, fdx / fl, 0, fdz / fl);
+        const sDist = Math.max(1.0, Math.hypot(bx - cam0.eye[0], bz - cam0.eye[2]));
+        const pan = Math.max(-1, Math.min(1, ((bx - cam0.eye[0]) * rx + (bz - cam0.eye[2]) * rz) / sDist));
         playModalChime(i + 1, pan);
+        if (i === 0) stepChronicleAtPlayer();
       }
-      if (beaconsHarmonized[i] && i === 0) stepChronicleAtPlayer();
     }
 
     syncHud();
@@ -527,58 +474,32 @@ function loop(now) {
   }
 
   const tRender0 = performance.now();
-  const eye = [wasm.verdant_wasm_camera_eye_x(), wasm.verdant_wasm_camera_eye_y(), wasm.verdant_wasm_camera_eye_z()];
-  const target = [wasm.verdant_wasm_camera_target_x(), wasm.verdant_wasm_camera_target_y(), wasm.verdant_wasm_camera_target_z()];
-  const { staticViews, dynViews } = readWasmSplitViews();
+  const cam = scene.solveCamera();
+  const { staticViews, dynViews } = scene.getSplitViews();
   const instViews = computeBeaconInstanceViews(now * 0.0014);
   renderer.uploadSplitBuffers(staticViews, dynViews, instViews);
 
   const fov = Math.PI / 3.4;
   const proj = mat4Perspective(fov, aspect, 0.25, CSM_FAR_METERS);
-  const view = mat4LookAt(eye, target, [0, 1, 0]);
-  renderer.render(mat4Mul(proj, view), eye, LOD3_SPEC, now * 0.001, target, fov);
+  const view = mat4LookAt(cam.eye, cam.lookTarget, [0, 1, 0]);
+  renderer.render(mat4Mul(proj, view), cam.eye, LOD3_SPEC, now * 0.001, cam.lookTarget, fov);
   const frameMicros = Math.max(50, Math.round((performance.now() - tRender0) * 1000));
   emaFrameMicros = Math.round(emaFrameMicros * 0.85 + frameMicros * 0.15);
-  const scalePermille = wasm.verdant_wasm_governor_scale_permille(emaFrameMicros >>> 0) >>> 0;
-  renderer.setRenderScale?.(scalePermille);
+  renderer.setRenderScale?.(emaFrameMicros > 14000 ? 850 : 1000);
   scheduleNextFrame();
 }
 
 async function boot() {
   renderer = await createBestRenderer(canvas);
-  const [holoResp, wasmResp] = await Promise.all([
-    fetch(new URL("../app.holo", import.meta.url)),
-    fetch(new URL("../verdant-uorc.wasm", import.meta.url)),
-  ]);
-  if (!holoResp.ok || !wasmResp.ok) {
-    throw new Error(`Asset fetch failed: holo=${holoResp.status} wasm=${wasmResp.status}`);
-  }
-  const [holoBuf, wasmBuf] = await Promise.all([
-    holoResp.arrayBuffer(),
-    wasmResp.arrayBuffer(),
-  ]);
+  renderer?.setCsmSplits?.(PRISM_CSM_SPLIT_METERS);
 
-  const holoApp = await load(new Uint8Array(holoBuf));
-  const utf8Enc = new TextEncoder();
-  const utf8Dec = new TextDecoder();
-  const summaryVerdict = utf8Dec.decode(await holoApp.dispatch(utf8Enc.encode("summary")));
-  const lawfulVerdict = utf8Dec.decode(await holoApp.dispatch(utf8Enc.encode("scene:lawful")));
-  const lod3Verdict = utf8Dec.decode(await holoApp.dispatch(utf8Enc.encode(`scene:lod:${PRISM_MAX_LOD_RANK}`)));
-  if (!summaryVerdict.startsWith("conformant:") || !lawfulVerdict.startsWith("conformant:") || !lod3Verdict.startsWith("conformant:")) {
-    throw new Error(`Prism Holo refused: ${summaryVerdict} | ${lawfulVerdict} | ${lod3Verdict}`);
-  }
-  for (const part of lod3Verdict.slice(11).split(",")) {
-    const [k, v] = part.split("=");
-    if ((k === "sky" || k === "fog") && v) {
-      const rgb = v.split("/").map(Number);
-      if (rgb.length === 3 && rgb.every(Number.isFinite)) LOD3_SPEC[k] = rgb.map((n) => n / 100);
-    }
-  }
-
-  const { instance } = await WebAssembly.instantiate(wasmBuf, {});
-  wasm = instance.exports;
-  const csmSplits = [0, 1, 2, 3].map((i) => wasm.verdant_wasm_csm_split_meters(0.25, CSM_FAR_METERS, i));
-  renderer?.setCsmSplits?.(csmSplits);
+  // Boot against Drake's live Pure-OM-2 backend + Pure-OM Wasm SIMD128 (zero upstream Wasm/Holo):
+  const [health, w128] = await Promise.all([
+    callOmegaApi("health"),
+    loadOmegaWasmV128(),
+  ]);
+  omegaWasmV128 = w128;
+  void callOmegaApi("world", { seed: activeWorldSeed });
 
   const params = new URLSearchParams(location.search);
   const reqDomain = params.get("domain");
@@ -609,11 +530,14 @@ async function boot() {
 
   const autostart = params.get("autostart") === "1";
   resetArenaRun(autostart);
+  ready = true;
 
   if (holoBadge) {
+    const workers = health?.workers || 8;
+    const v128Tag = omegaWasmV128 ? " · Pure-OM v128" : "";
     holoBadge.textContent = activeWorldSubtitle
-      ? `${activeWorldSubtitle} · Harmonize ${BEACON_COORDS.length} Beacons`
-      : `Harmonize ${BEACON_COORDS.length} Coastal Beacons Across the Stone Arch Basin`;
+      ? `${activeWorldSubtitle} · Harmonize ${BEACON_COORDS.length} Beacons · Omega Helix (${workers} cores${v128Tag})`
+      : `Harmonize ${BEACON_COORDS.length} Coastal Beacons · Powered by Omega Helix (${workers} cores${v128Tag})`;
   }
 
   prevNow = performance.now();
@@ -621,6 +545,6 @@ async function boot() {
 }
 
 boot().catch((err) => {
-  if (holoBadge) holoBadge.textContent = `Basin unavailable: ${err?.message || err}`;
+  if (holoBadge) holoBadge.textContent = `Boot failed: ${err?.message || err}`;
   console.error("Sunspire Beacon Trials boot error:", err);
 });

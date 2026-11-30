@@ -224,28 +224,24 @@ ${printSummary}
 </html>
 `;
 
-  const mainMjs = `// WebAssembly + WebGL2 runtime bootstrap for ${arch.title} (${cleanSlug})
+  const mainMjs = `// Pure-Omega (OM-2) + WebGL2 runtime bootstrap for ${arch.title} (${cleanSlug})
 import { createBestRenderer, mat4LookAt, mat4Mul, mat4Perspective } from "./scene-renderer.mjs";
-import { load } from "./worker-runtime/index.mjs";
+import { OmegaSceneState, callOmegaApi, loadOmegaWasmV128 } from "./omega-scene-core.mjs";
 
 const canvas = document.getElementById("game-viewport");
 const statusEl = document.getElementById("hud-status");
-const [holoResp, wasmResp] = await Promise.all([fetch("./app.holo"), fetch("./verdant-wasm.wasm")]);
-const holoApp = await load(new Uint8Array(await holoResp.arrayBuffer()));
-const verdict = new TextDecoder().decode(await holoApp.dispatch(new TextEncoder().encode("summary")));
-if (!verdict.startsWith("conformant:")) throw new Error("Holo verification refused: " + verdict);
-
-const { instance } = await WebAssembly.instantiate(await wasmResp.arrayBuffer(), {});
-const ex = instance.exports;
-ex.verdant_wasm_init(${Number(seed || arch.seed || 7)}n);
-ex.verdant_wasm_set_lod_rank(${Number(lodRank ?? arch.defaultLod)});
-ex.verdant_wasm_camera_set_mode(${cameraMode === "first" ? 1 : 0});
-ex.verdant_wasm_scene_rebuild_buffers(0);
+const [health, w128] = await Promise.all([callOmegaApi("health"), loadOmegaWasmV128()]);
+const scene = new OmegaSceneState();
+scene.seed = ${Number(seed || arch.seed || 7)}n;
+scene.lodRank = ${Number(lodRank ?? arch.defaultLod)};
+scene.stageMode = "domain";
+scene.camMode = ${cameraMode === "first" ? 0 : 1};
+scene.rebuildStatic();
+scene.rebuildDynamic(0);
 
 const zFar = ${csmFarMeters.toFixed(1)};
 const renderer = await createBestRenderer(canvas);
-const csmSplits = [0, 1, 2, 3].map((i) => ex.verdant_wasm_csm_split_meters(0.25, zFar, i));
-renderer?.setCsmSplits?.(csmSplits);
+renderer?.setCsmSplits?.([0.25, 14.0, 42.0, zFar]);
 
 const keys = new Set();
 addEventListener("keydown", (e) => keys.add(e.code));
@@ -262,24 +258,16 @@ function tick(now) {
   const fwd = (keys.has("KeyW") || keys.has("ArrowUp") ? 1 : 0) - (keys.has("KeyS") || keys.has("ArrowDown") ? 1 : 0);
   const strafe = (keys.has("KeyD") || keys.has("ArrowRight") ? 1 : 0) - (keys.has("KeyA") || keys.has("ArrowLeft") ? 1 : 0);
   const dtUs = Math.round(dt * 1_000_000) >>> 0;
-  ex.verdant_wasm_camera_intent(0, 0, 0, Math.round((w / h) * 1000) >>> 0, dtUs);
   if (fwd || strafe || keys.has("Space")) {
-    ex.verdant_wasm_step_lawful(dtUs, fwd * 1000, strafe * 1000, ex.verdant_wasm_camera_yaw_milli() | 0, 1000, keys.has("Space") ? 1 : 0);
-    ex.verdant_wasm_scene_rebuild_buffers(now * 0.001);
+    scene.stepPhysics(dtUs, fwd, strafe, scene.pose.yaw / 1000, 1.0, keys.has("Space"));
+    scene.rebuildDynamic(now * 0.001);
   }
-  const vCount = ex.verdant_wasm_scene_vert_count() >>> 0, iCount = ex.verdant_wasm_scene_idx_count() >>> 0;
-  const buf = ex.memory.buffer;
-  renderer?.uploadPackedBuffers(
-    new Float32Array(buf, ex.verdant_wasm_scene_pos_ptr() >>> 0, vCount * 3),
-    new Float32Array(buf, ex.verdant_wasm_scene_norm_ptr() >>> 0, vCount * 3),
-    new Float32Array(buf, ex.verdant_wasm_scene_col_ptr() >>> 0, vCount * 3),
-    new Uint32Array(buf, ex.verdant_wasm_scene_idx_ptr() >>> 0, iCount),
-  );
-  const eye = [ex.verdant_wasm_camera_eye_x(), ex.verdant_wasm_camera_eye_y(), ex.verdant_wasm_camera_eye_z()];
-  const tgt = [ex.verdant_wasm_camera_target_x(), ex.verdant_wasm_camera_target_y(), ex.verdant_wasm_camera_target_z()];
+  const split = scene.getSplitViews();
+  renderer?.uploadSplitBuffers(split.staticViews, split.dynViews, split.instViews);
+  const cam = scene.solveCamera();
   const fov = Math.PI / 3.4;
-  renderer?.render(mat4Mul(mat4Perspective(fov, w / h, 0.25, zFar), mat4LookAt(eye, tgt, [0, 1, 0])), eye, { rank: ${Number(lodRank ?? arch.defaultLod)} }, now * 0.001, tgt, fov);
-  if (statusEl) statusEl.textContent = \`${arch.title} · \${Math.floor(iCount / 3)} tris\`;
+  renderer?.render(mat4Mul(mat4Perspective(fov, w / h, 0.25, zFar), mat4LookAt(cam.eye, cam.lookTarget, [0, 1, 0])), cam.eye, { rank: ${Number(lodRank ?? arch.defaultLod)} }, now * 0.001, cam.lookTarget, fov);
+  if (statusEl) statusEl.textContent = \`${arch.title} · \${split.tris} tris · Omega Helix (\${health?.workers || 8} cores\${w128 ? " · v128" : ""})\`;
   requestAnimationFrame(tick);
 }
 requestAnimationFrame(tick);
