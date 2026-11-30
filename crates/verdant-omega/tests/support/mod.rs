@@ -17,9 +17,18 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::OnceLock;
 
-use verdant_omega::verify_locked_omc;
+use verdant_omega::{sha256_hex, verify_locked_omc};
 
 static FIXTURE_BIN: OnceLock<PathBuf> = OnceLock::new();
+
+/// Computes a content-addressed cache key binding both the compiler binary bytes and worker input bytes.
+pub fn worker_cache_key_for_bytes(omc_bytes: &[u8], input_bytes: &[u8]) -> String {
+    let mut combined = Vec::with_capacity(omc_bytes.len() + 1 + input_bytes.len());
+    combined.extend_from_slice(omc_bytes);
+    combined.push(0xff);
+    combined.extend_from_slice(input_bytes);
+    sha256_hex(&combined)[..16].to_owned()
+}
 
 /// Resolves `bin_name` inside an explicit directory; fails closed if missing.
 pub fn resolve_from_explicit_dir(dir: &Path, bin_name: &str) -> Result<PathBuf, String> {
@@ -69,17 +78,22 @@ fn compile_om_worker(omc: &Path, bin_name: &str, om_stem: &str) -> Result<PathBu
 
     let out_dir = std::env::temp_dir().join("verdant_omega_om_workers");
     std::fs::create_dir_all(&out_dir).map_err(|e| format!("create_dir_all failed: {e}"))?;
-    let out_bin = out_dir.join(bin_name);
-    if out_bin.is_file() {
-        return Ok(out_bin);
-    }
 
-    let tmp_bin = out_dir.join(format!("{bin_name}.tmp.{}", std::process::id()));
     let mut input = Vec::with_capacity(src.len() + 32);
     if cfg!(all(target_os = "macos", target_arch = "aarch64")) {
         input.extend_from_slice(b"target a64macos\n");
     }
     input.extend_from_slice(src.as_bytes());
+
+    let omc_bytes = std::fs::read(omc)
+        .map_err(|e| format!("failed reading locked omc {}: {e}", omc.display()))?;
+    let cache_key = worker_cache_key_for_bytes(&omc_bytes, &input);
+    let out_bin = out_dir.join(format!("{bin_name}-{cache_key}"));
+    if out_bin.is_file() {
+        return Ok(out_bin);
+    }
+
+    let tmp_bin = out_dir.join(format!("{bin_name}-{cache_key}.tmp.{}", std::process::id()));
 
     let mut child = Command::new(omc)
         .stdin(std::process::Stdio::piped())

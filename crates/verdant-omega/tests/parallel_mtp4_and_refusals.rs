@@ -86,6 +86,13 @@ fn omc_lock_refuses_unlocked_compiler_r6() {
         TensorComputeError::InvalidKernelSpecification { .. }
     ));
     let _ = std::fs::remove_file(&fake);
+
+    // Content-addressed worker cache key must invalidate on any source or compiler change.
+    let k_base = support::worker_cache_key_for_bytes(b"omc-v1", b"worker-src-a");
+    let k_src_changed = support::worker_cache_key_for_bytes(b"omc-v1", b"worker-src-b");
+    let k_omc_changed = support::worker_cache_key_for_bytes(b"omc-v2", b"worker-src-a");
+    assert_ne!(k_base, k_src_changed);
+    assert_ne!(k_base, k_omc_changed);
 }
 
 #[test]

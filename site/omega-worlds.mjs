@@ -1,717 +1,188 @@
-// Pure-Omega Procedural Worlds, Architectural Geometry, PBR Material Encoding,
 import{matEmissive,matMatte,matMetal,matWater}from"./omega-rig-anim.mjs";
-import{
-buildBotanicalGlasshouseStatic,
-buildStarfallBastionStatic,
-emitStudioPrimitive,
-emitWorldDynamicMechanisms,
-}from"./omega-worlds-extra.mjs";
-export{emitStudioPrimitive,emitWorldDynamicMechanisms};
-function hash2(ix,iz,seed=7){
-let n=(ix*374761393+iz*668265263+seed*1442695041)|0;
-n=(n^(n>>>13))*1274126177;
-return((n^(n>>>16))>>>0)/4294967295;
+const _M=Math,_C=_M.cos,_S=_M.sin,_H=_M.hypot,_X=_M.max,_N=_M.min,_A=_M.abs,_P=_M.PI,_P2=_P*2;
+function hash2(ix,iz,seed=7){let n=(ix*374761393+iz*668265263+seed*1442695041)|0;n=(n^(n>>>13))*1274126177;return((n^(n>>>16))>>>0)/4294967295;}
+function vnoise2(x,z,seed=7){const ix=_M.floor(x),iz=_M.floor(z),fx=x-ix,fz=z-iz,ux=fx*fx*(3-2*fx),uz=fz*fz*(3-2*fz);const a=hash2(ix,iz,seed),b=hash2(ix+1,iz,seed),c=hash2(ix,iz+1,seed),d=hash2(ix+1,iz+1,seed);return(a+(b-a)*ux)+((c+(d-c)*ux)-(a+(b-a)*ux))*uz;}
+export function fbm2(x,z,seed=7){return vnoise2(x,z,seed)*0.55+vnoise2(x*2.13+11.7,z*2.13-5.3,seed+17)*0.30+vnoise2(x*4.37-3.1,z*4.37+9.2,seed+43)*0.15;}
+function addGrid(mb,nx,nz,fn){const sr=nx+1,base=mb.vertCount();for(let j=0;j<=nz;j++)for(let i=0;i<=nx;i++)fn(i/nx,j/nz);for(let j=0;j<nz;j++)for(let i=0;i<nx;i++){const a=base+j*sr+i;mb.addQuad(a,a+sr,a+sr+1,a+1);}}
+export function addTaperedCylinder(mb,cx,y0,cz,r0,r1,h,col,segs=14,caps=true){
+const[r,g,b]=col,y1=y0+h,sl=(r0-r1)/_X(0.001,h),nl=_H(1,sl),nr=1/nl,ny=sl/nl,a0=[],a1=[];
+for(let i=0;i<=segs;i++){const th=(i/segs)*_P2,ct=_C(th),st=_S(th);a0.push(mb.pushVert(cx+ct*r0,y0,cz+st*r0,ct*nr,ny,st*nr,r,g,b,i/segs,0));a1.push(mb.pushVert(cx+ct*r1,y1,cz+st*r1,ct*nr,ny,st*nr,r,g,b,i/segs,1));}
+for(let i=0;i<segs;i++)mb.addQuad(a0[i],a1[i],a1[i+1],a0[i+1]);
+if(caps&&r1>0.002){const tc=mb.pushVert(cx,y1,cz,0,1,0,r,g,b,0.5,0.5);for(let i=0;i<segs;i++){const t0=(i/segs)*_P2,t1=((i+1)/segs)*_P2;mb.idxPush(tc,mb.pushVert(cx+_C(t1)*r1,y1,cz+_S(t1)*r1,0,1,0,r,g,b,1,1),mb.pushVert(cx+_C(t0)*r1,y1,cz+_S(t0)*r1,0,1,0,r,g,b,0,0));}}
 }
-function vnoise2(x,z,seed=7){
-const ix=Math.floor(x),iz=Math.floor(z);
-const fx=x-ix,fz=z-iz;
-const ux=fx*fx*(3-2*fx),uz=fz*fz*(3-2*fz);
-const a=hash2(ix,iz,seed),b=hash2(ix+1,iz,seed);
-const c=hash2(ix,iz+1,seed),d=hash2(ix+1,iz+1,seed);
-return(a+(b-a)*ux)+((c+(d-c)*ux)-(a+(b-a)*ux))*uz;
+export function addTorus(mb,cx,cy,cz,majR,minR,col,su=20,sv=8,tx=0,tz=0,yaw=0){
+const[r,g,b]=col,cxR=_C(tx),sxR=_S(tx),czR=_C(tz),szR=_S(tz),cyR=_C(yaw),syR=_S(yaw);
+const rot=(x,y,z)=>{const y1=y*cxR-z*sxR,z1=y*sxR+z*cxR,x2=x*czR-y1*szR,y2=x*szR+y1*czR;return[x2*cyR-z1*syR,y2,x2*syR+z1*cyR];};
+addGrid(mb,sv,su,(vf,uf)=>{const u=uf*_P2,v=vf*_P2,cu=_C(u),su0=_S(u),cv=_C(v),sv0=_S(v);const[rx,ry,rz]=rot((majR+minR*cv)*cu,minR*sv0,(majR+minR*cv)*su0);const[rnx,rny,rnz]=rot(cv*cu,sv0,cv*su0);mb.pushVert(cx+rx,cy+ry,cz+rz,rnx,rny,rnz,r,g,b,uf,vf);});
 }
-export function fbm2(x,z,seed=7){
-return(
-vnoise2(x,z,seed)*0.55+
-vnoise2(x*2.13+11.7,z*2.13-5.3,seed+17)*0.30+
-vnoise2(x*4.37-3.1,z*4.37+9.2,seed+43)*0.15
-);
+export function addArch(mb,cx,y0,cz,span,h,th,dep,col,yaw=0,segs=10){
+const ca=_C(yaw),sa=_S(yaw),rx=span*0.5;
+for(let i=0;i<segs;i++){const a=((i+0.5)/segs)*_P,lx=_C(a)*rx,ly=_S(a)*h;mb.addBox(cx+lx*ca,y0+ly,cz+lx*sa,span/segs*1.15+th*0.4,th,dep,col,yaw);}
+mb.addBox(cx-rx*ca,y0+th*0.4,cz-rx*sa,th*1.4,th*1.4,dep*1.1,col,yaw);mb.addBox(cx+rx*ca,y0+th*0.4,cz+rx*sa,th*1.4,th*1.4,dep*1.1,col,yaw);
 }
-export function addTaperedCylinder(mb,cx,y0,cz,r0,r1,h,color,segs=14,caps=true){
-const[r,g,b]=color;
-const y1=y0+h;
-const slope=(r0-r1)/Math.max(0.001,h);
-const nLen=Math.hypot(1,slope);
-const nr=1/nLen,ny=slope/nLen;
-const ring0=[],ring1=[];
-for(let i=0;i<=segs;i++){
-const th=(i/segs)*Math.PI*2;
-const ct=Math.cos(th),st=Math.sin(th);
-ring0.push(mb.pushVert(cx+ct*r0,y0,cz+st*r0,ct*nr,ny,st*nr,r,g,b,i/segs,0));
-ring1.push(mb.pushVert(cx+ct*r1,y1,cz+st*r1,ct*nr,ny,st*nr,r,g,b,i/segs,1));
+export function addRibbedDome(mb,cx,y0,cz,rad,h,ribs,rc,sc,segs=14){
+const[sr,sg,sb]=sc;addGrid(mb,segs,6,(uf,vf)=>{const th=uf*_P2,phi=vf*_P*0.48,ct=_C(th),st=_S(th),cp=_C(phi),sp=_S(phi),nx=ct*cp,ny=sp*(rad/_X(0.1,h)),nz=st*cp,nl=_H(nx,ny,nz)||1;mb.pushVert(cx+ct*cp*rad,y0+sp*h,cz+st*cp*rad,nx/nl,ny/nl,nz/nl,sr,sg,sb,uf,vf);});
+for(let k=0;k<ribs;k++){const th=(k/ribs)*_P;addArch(mb,cx,y0,cz,rad*2.02,h*1.01,_X(0.06,rad*0.03),_X(0.08,rad*0.04),rc,th,8);}
+addTorus(mb,cx,y0+h*0.96,cz,rad*0.24,0.12,rc,14,6);
 }
-for(let i=0;i<segs;i++){
-mb.addQuad(ring0[i],ring1[i],ring1[i+1],ring0[i+1]);
+export function addCrystal(mb,cx,cy,cz,rad,h,col){
+const[r,g,b]=col,ty=cy+h*0.55,by=cy-h*0.45;
+for(let i=0;i<6;i++){const a0=(i/6)*_P2,a1=((i+1)/6)*_P2,am=(a0+a1)*0.5,nx=_C(am),nz=_S(am),x0=cx+_C(a0)*rad,z0=cz+_S(a0)*rad,x1=cx+_C(a1)*rad,z1=cz+_S(a1)*rad;
+mb.idxPush(mb.pushVert(cx,ty,cz,nx,0.45,nz,r,g,b,0.5,1),mb.pushVert(x1,cy,z1,_C(a1),0.15,_S(a1),r,g,b,1,0.5),mb.pushVert(x0,cy,z0,_C(a0),0.15,_S(a0),r,g,b,0,0.5));
+mb.idxPush(mb.pushVert(cx,by,cz,nx,-0.45,nz,r,g,b,0.5,0),mb.pushVert(x0,cy,z0,_C(a0),-0.15,_S(a0),r,g,b,0,0.5),mb.pushVert(x1,cy,z1,_C(a1),-0.15,_S(a1),r,g,b,1,0.5));}
 }
-if(caps&&r1>0.002){
-const topC=mb.pushVert(cx,y1,cz,0,1,0,r,g,b,0.5,0.5);
-for(let i=0;i<segs;i++){
-const th0=(i/segs)*Math.PI*2,th1=((i+1)/segs)*Math.PI*2;
-const v0=mb.pushVert(cx+Math.cos(th0)*r1,y1,cz+Math.sin(th0)*r1,0,1,0,r,g,b,0,0);
-const v1=mb.pushVert(cx+Math.cos(th1)*r1,y1,cz+Math.sin(th1)*r1,0,1,0,r,g,b,1,1);
-mb.idxPush(topC,v1,v0);
+export function addRamp(mb,cx,y0,cz,sx,sy,sz,col,yaw=0){
+const hx=sx*0.5,hz=sz*0.5,ca=_C(yaw),sa=_S(yaw),sl=_H(sy,sz),[r,g,b]=col;
+const xf=(x,y,z)=>[cx+x*ca-z*sa,y0+y,cz+x*sa+z*ca],rn=(nx,ny,nz)=>[nx*ca-nz*sa,ny,nx*sa+nz*ca],pv=(p,n)=>mb.pushVert(...p,...n,r,g,b);
+const sn=rn(0,sz/sl,-sy/sl),bn=rn(0,0,1),ln=rn(-1,0,0),rn0=rn(1,0,0);
+const p0=xf(-hx,0,-hz),p1=xf(hx,0,-hz),p2=xf(hx,sy,hz),p3=xf(-hx,sy,hz),b0=xf(-hx,0,hz),b1=xf(hx,0,hz);
+mb.addQuad(pv(p0,sn),pv(p1,sn),pv(p2,sn),pv(p3,sn));mb.addQuad(pv(b0,bn),pv(b1,bn),pv(p2,bn),pv(p3,bn));
+mb.idxPush(pv(p0,ln),pv(b0,ln),pv(p3,ln),pv(p1,rn0),pv(p2,rn0),pv(b1,rn0));
 }
+export function addTree(mb,x,y,z,s=1,st="cypress",seed=0){
+const th=(st==="pine"?1.85:st==="blossom"?2.15:1.55)*s,tk=matMatte(0.30,0.20,0.14),jx=((seed%5)-2)*0.08*s,jz=(((seed*3)%5)-2)*0.08*s;
+addTaperedCylinder(mb,x,y-0.1,z,0.26*s,0.10*s,th+0.35*s,tk,7,false);
+if(st==="pine"){const cs=[matMatte(0.09,0.24,0.20),matMatte(0.13,0.33,0.25),matMatte(0.18,0.41,0.30)];for(let k=0;k<4;k++)mb.addCone(x,y+th+(0.45+k*0.8)*s,z,(1.45-k*0.33)*s,(1.55-k*0.1)*s,cs[_N(2,k)],9);}
+else if(st==="cypress"){const cs=[matMatte(0.11,0.30,0.17),matMatte(0.18,0.44,0.23),matMatte(0.26,0.54,0.28)];for(let k=0;k<3;k++)mb.addSphere(x+jx*(1-k*0.4),y+th+(0.65+k)*s,z+jz*(1-k*0.4),(0.82-k*0.16)*s,1.08*s,(0.82-k*0.16)*s,cs[k],8,6);mb.addCone(x,y+th+3.6*s,z,0.34*s,1.25*s,cs[2],8);}
+else{const f1=matMatte(0.16,0.44,0.24),f2=st==="blossom"?matEmissive(0.92,0.54,0.64):matMatte(0.24,0.54,0.27);[[0,0.85,0,1.3,0.9,f1],[0.65,1.25,0.35,0.9,0.74,f2],[-0.6,1.15,-0.45,0.92,0.75,f1],[-0.1,1.6,0.25,0.74,0.62,f2]].forEach(([ox,oy,oz,rx,ry,c])=>mb.addSphere(x+ox*s,y+th+oy*s,z+oz*s,rx*s,ry*s,rx*s,c,8,6));}
 }
-}
-export function addTorus(mb,cx,cy,cz,majorR,minorR,color,segU=24,segV=10,tiltX=0,tiltZ=0,yaw=0){
-const[r,g,b]=color;
-const cxR=Math.cos(tiltX),sxR=Math.sin(tiltX);
-const czR=Math.cos(tiltZ),szR=Math.sin(tiltZ);
-const cyR=Math.cos(yaw),syR=Math.sin(yaw);
-const rot=(x,y,z)=>{
-const y1=y*cxR-z*sxR,z1=y*sxR+z*cxR;
-const x2=x*czR-y1*szR,y2=x*szR+y1*czR;
-return[x2*cyR-z1*syR,y2,x2*syR+z1*cyR];
-};
-const grid=[];
-for(let i=0;i<=segU;i++){
-const u=(i/segU)*Math.PI*2;
-const cu=Math.cos(u),su=Math.sin(u);
-const ring=[];
-for(let j=0;j<=segV;j++){
-const v=(j/segV)*Math.PI*2;
-const cv=Math.cos(v),sv=Math.sin(v);
-const px=(majorR+minorR*cv)*cu;
-const py=minorR*sv;
-const pz=(majorR+minorR*cv)*su;
-const nx=cv*cu,ny=sv,nz=cv*su;
-const[rx,ry,rz]=rot(px,py,pz);
-const[rnx,rny,rnz]=rot(nx,ny,nz);
-ring.push(mb.pushVert(cx+rx,cy+ry,cz+rz,rnx,rny,rnz,r,g,b,i/segU,j/segV));
-}
-grid.push(ring);
-}
-for(let i=0;i<segU;i++){
-for(let j=0;j<segV;j++){
-mb.addQuad(grid[i][j],grid[i+1][j],grid[i+1][j+1],grid[i][j+1]);
-}
-}
-}
-export function addArch(mb,cx,yBase,cz,span,height,thickness,depth,color,yaw=0,segs=14){
-const[r,g,b]=color;
-const ca=Math.cos(yaw),sa=Math.sin(yaw);
-const rx=span*0.5;
-const ry=height;
-const halfT=thickness*0.5;
-const halfD=depth*0.5;
-const pt=(a,radOff,dOff)=>{
-const lx0=Math.cos(a)*rx;
-const ly0=Math.sin(a)*ry;
-let onx=Math.cos(a)/Math.max(0.01,rx);
-let ony=Math.sin(a)/Math.max(0.01,ry);
-const ol=Math.hypot(onx,ony)||1;
-onx/=ol;ony/=ol;
-const lx=lx0+onx*radOff;
-const ly=ly0+ony*radOff;
-return{
-p:[cx+lx*ca-dOff*sa,yBase+ly,cz+lx*sa+dOff*ca],
-outN:[onx*ca,ony,onx*sa],
-};
-};
-const rings=[];
-for(let i=0;i<=segs;i++){
-const a=(i/segs)*Math.PI;
-const outF=pt(a,halfT,halfD);
-const outB=pt(a,halfT,-halfD);
-const inF=pt(a,-halfT,halfD);
-const inB=pt(a,-halfT,-halfD);
-rings.push({outF,outB,inF,inB});
-}
-const sideFN=[-sa,0,ca];
-const sideBN=[sa,0,-ca];
-for(let i=0;i<segs;i++){
-const A=rings[i],B=rings[i+1];
-const o0=mb.pushVert(...A.outF.p,...A.outF.outN,r,g,b);
-const o1=mb.pushVert(...B.outF.p,...B.outF.outN,r,g,b);
-const o2=mb.pushVert(...B.outB.p,...B.outB.outN,r,g,b);
-const o3=mb.pushVert(...A.outB.p,...A.outB.outN,r,g,b);
-mb.addQuad(o0,o1,o2,o3);
-const i0=mb.pushVert(...A.inB.p,-A.inB.outN[0],-A.inB.outN[1],-A.inB.outN[2],r,g,b);
-const i1=mb.pushVert(...B.inB.p,-B.inB.outN[0],-B.inB.outN[1],-B.inB.outN[2],r,g,b);
-const i2=mb.pushVert(...B.inF.p,-B.inF.outN[0],-B.inF.outN[1],-B.inF.outN[2],r,g,b);
-const i3=mb.pushVert(...A.inF.p,-A.inF.outN[0],-A.inF.outN[1],-A.inF.outN[2],r,g,b);
-mb.addQuad(i0,i1,i2,i3);
-const f0=mb.pushVert(...A.inF.p,...sideFN,r,g,b);
-const f1=mb.pushVert(...B.inF.p,...sideFN,r,g,b);
-const f2=mb.pushVert(...B.outF.p,...sideFN,r,g,b);
-const f3=mb.pushVert(...A.outF.p,...sideFN,r,g,b);
-mb.addQuad(f0,f1,f2,f3);
-const b0=mb.pushVert(...A.outB.p,...sideBN,r,g,b);
-const b1=mb.pushVert(...B.outB.p,...sideBN,r,g,b);
-const b2=mb.pushVert(...B.inB.p,...sideBN,r,g,b);
-const b3=mb.pushVert(...A.inB.p,...sideBN,r,g,b);
-mb.addQuad(b0,b1,b2,b3);
-}
-mb.addBox(cx,yBase+ry+halfT*0.12,cz,thickness*1.05,thickness*1.28,depth*1.12,color,yaw);
-mb.addBox(cx-rx*ca,yBase+thickness*0.25,cz-rx*sa,thickness*1.45,thickness*1.5,depth*1.15,color,yaw);
-mb.addBox(cx+rx*ca,yBase+thickness*0.25,cz+rx*sa,thickness*1.45,thickness*1.5,depth*1.15,color,yaw);
-}
-export function addRibbedDome(mb,cx,yBase,cz,radius,height,ribs,ribColor,shellColor,segs=16){
-const[sr,sg,sb]=shellColor;
-const rings=7;
-const grid=[];
-for(let j=0;j<=rings;j++){
-const phi=(j/rings)*(Math.PI*0.48);
-const cp=Math.cos(phi),sp=Math.sin(phi);
-const row=[];
-for(let i=0;i<=segs;i++){
-const th=(i/segs)*Math.PI*2;
-const ct=Math.cos(th),st=Math.sin(th);
-const px=cx+ct*cp*radius;
-const py=yBase+sp*height;
-const pz=cz+st*cp*radius;
-const nx=ct*cp,ny=sp*(radius/Math.max(0.1,height)),nz=st*cp;
-const nl=Math.hypot(nx,ny,nz)||1;
-row.push(mb.pushVert(px,py,pz,nx/nl,ny/nl,nz/nl,sr,sg,sb,i/segs,j/rings));
-}
-grid.push(row);
-}
-for(let j=0;j<rings;j++){
-for(let i=0;i<segs;i++){
-mb.addQuad(grid[j][i],grid[j][i+1],grid[j+1][i+1],grid[j+1][i]);
-}
-}
-const[rr,rg,rb]=ribColor;
-const ribSteps=9;
-const ribW=Math.max(0.06,radius*0.032);
-const ribH=Math.max(0.05,radius*0.028);
-for(let k=0;k<ribs;k++){
-const th=(k/ribs)*Math.PI*2;
-const ct=Math.cos(th),st=Math.sin(th);
-const sx=-st,sz=ct;
-const ribPts=[];
-for(let s=0;s<=ribSteps;s++){
-const phi=(s/ribSteps)*(Math.PI*0.47);
-const cp=Math.cos(phi),sp=Math.sin(phi);
-const bx=cx+ct*cp*radius;
-const by=yBase+sp*height;
-const bz=cz+st*cp*radius;
-let onx=ct*cp*height,ony=sp*radius,onz=st*cp*height;
-const nl=Math.hypot(onx,ony,onz)||1;
-onx/=nl;ony/=nl;onz/=nl;
-ribPts.push({
-oL:[bx+onx*ribH-sx*ribW,by+ony*ribH,bz+onz*ribH-sz*ribW],
-oR:[bx+onx*ribH+sx*ribW,by+ony*ribH,bz+onz*ribH+sz*ribW],
-iL:[bx-sx*ribW,by,bz-sz*ribW],
-iR:[bx+sx*ribW,by,bz+sz*ribW],
-n:[onx,ony,onz],
-});
-}
-for(let s=0;s<ribSteps;s++){
-const A=ribPts[s],B=ribPts[s+1];
-const t0=mb.pushVert(...A.oL,...A.n,rr,rg,rb);
-const t1=mb.pushVert(...A.oR,...A.n,rr,rg,rb);
-const t2=mb.pushVert(...B.oR,...B.n,rr,rg,rb);
-const t3=mb.pushVert(...B.oL,...B.n,rr,rg,rb);
-mb.addQuad(t0,t1,t2,t3);
-const l0=mb.pushVert(...A.iL,-sx,0,-sz,rr,rg,rb);
-const l1=mb.pushVert(...A.oL,-sx,0,-sz,rr,rg,rb);
-const l2=mb.pushVert(...B.oL,-sx,0,-sz,rr,rg,rb);
-const l3=mb.pushVert(...B.iL,-sx,0,-sz,rr,rg,rb);
-mb.addQuad(l0,l1,l2,l3);
-const r0=mb.pushVert(...A.oR,sx,0,sz,rr,rg,rb);
-const r1=mb.pushVert(...A.iR,sx,0,sz,rr,rg,rb);
-const r2=mb.pushVert(...B.iR,sx,0,sz,rr,rg,rb);
-const r3=mb.pushVert(...B.oR,sx,0,sz,rr,rg,rb);
-mb.addQuad(r0,r1,r2,r3);
-}
-}
-addTorus(mb,cx,yBase+height*0.96,cz,radius*0.24,0.14,ribColor,16,7);
-}
-export function addCrystal(mb,cx,cy,cz,rad,h,color){
-const[r,g,b]=color;
-const sides=6;
-const topY=cy+h*0.55;
-const botY=cy-h*0.45;
-for(let i=0;i<sides;i++){
-const a0=(i/sides)*Math.PI*2;
-const a1=((i+1)/sides)*Math.PI*2;
-const am=(a0+a1)*0.5;
-const nx=Math.cos(am),nz=Math.sin(am);
-const x0=cx+Math.cos(a0)*rad,z0=cz+Math.sin(a0)*rad;
-const x1=cx+Math.cos(a1)*rad,z1=cz+Math.sin(a1)*rad;
-const vt=mb.pushVert(cx,topY,cz,nx,0.45,nz,r,g,b,0.5,1);
-const v0=mb.pushVert(x0,cy,z0,Math.cos(a0),0.15,Math.sin(a0),r,g,b,0,0.5);
-const v1=mb.pushVert(x1,cy,z1,Math.cos(a1),0.15,Math.sin(a1),r,g,b,1,0.5);
-mb.idxPush(vt,v1,v0);
-const vb=mb.pushVert(cx,botY,cz,nx,-0.45,nz,r,g,b,0.5,0);
-const v2=mb.pushVert(x0,cy,z0,Math.cos(a0),-0.15,Math.sin(a0),r,g,b,0,0.5);
-const v3=mb.pushVert(x1,cy,z1,Math.cos(a1),-0.15,Math.sin(a1),r,g,b,1,0.5);
-mb.idxPush(vb,v2,v3);
-}
-}
-export function addRamp(mb,cx,yBase,cz,sx,sy,sz,color,yaw=0){
-const hx=sx*0.5,hz=sz*0.5;
-const ca=Math.cos(yaw),sa=Math.sin(yaw);
-const xf=(x,y,z)=>[cx+x*ca-z*sa,yBase+y,cz+x*sa+z*ca];
-const rn=(nx,ny,nz)=>[nx*ca-nz*sa,ny,nx*sa+nz*ca];
-const[r,g,b]=color;
-const sLen=Math.hypot(sy,sz);
-const[snx,sny,snz]=rn(0,sz/sLen,-sy/sLen);
-const t0=mb.pushVert(...xf(-hx,0,-hz),snx,sny,snz,r,g,b,0,0);
-const t1=mb.pushVert(...xf(hx,0,-hz),snx,sny,snz,r,g,b,1,0);
-const t2=mb.pushVert(...xf(hx,sy,hz),snx,sny,snz,r,g,b,1,1);
-const t3=mb.pushVert(...xf(-hx,sy,hz),snx,sny,snz,r,g,b,0,1);
-mb.addQuad(t0,t1,t2,t3);
-const[bnx,bny,bnz]=rn(0,0,1);
-const b0=mb.pushVert(...xf(-hx,0,hz),bnx,bny,bnz,r,g,b,0,0);
-const b1=mb.pushVert(...xf(hx,0,hz),bnx,bny,bnz,r,g,b,1,0);
-const b2=mb.pushVert(...xf(hx,sy,hz),bnx,bny,bnz,r,g,b,1,1);
-const b3=mb.pushVert(...xf(-hx,sy,hz),bnx,bny,bnz,r,g,b,0,1);
-mb.addQuad(b0,b1,b2,b3);
-const[lnx,lny,lnz]=rn(-1,0,0);
-const l0=mb.pushVert(...xf(-hx,0,-hz),lnx,lny,lnz,r,g,b,0,0);
-const l1=mb.pushVert(...xf(-hx,0,hz),lnx,lny,lnz,r,g,b,1,0);
-const l2=mb.pushVert(...xf(-hx,sy,hz),lnx,lny,lnz,r,g,b,1,1);
-mb.idxPush(l0,l1,l2);
-const[rnx,rny,rnz]=rn(1,0,0);
-const r0=mb.pushVert(...xf(hx,0,-hz),rnx,rny,rnz,r,g,b,0,0);
-const r1=mb.pushVert(...xf(hx,sy,hz),rnx,rny,rnz,r,g,b,1,1);
-const r2=mb.pushVert(...xf(hx,0,hz),rnx,rny,rnz,r,g,b,1,0);
-mb.idxPush(r0,r1,r2);
-}
-export function addTree(mb,x,y,z,scale=1.0,style="cypress",seed=0){
-const trunkH=(style==="pine"?1.85:style==="blossom"?2.15:1.55)*scale;
-const trunkCol=matMatte(0.30,0.20,0.14);
-addTaperedCylinder(mb,x,y-0.12,z,0.30*scale,0.19*scale,0.45*scale,trunkCol,7,false);
-addTaperedCylinder(mb,x,y+0.30*scale,z,0.19*scale,0.10*scale,trunkH,trunkCol,7,false);
-const jx=((seed%5)-2)*0.08*scale;
-const jz=(((seed*3)%5)-2)*0.08*scale;
-if(style==="cypress"){
-const c1=matMatte(0.11,0.30,0.17);
-const c2=matMatte(0.16,0.40,0.21);
-const c3=matMatte(0.22,0.49,0.25);
-const c4=matMatte(0.28,0.56,0.29);
-mb.addSphere(x+jx,y+trunkH+0.65*scale,z+jz,0.82*scale,1.05*scale,0.82*scale,c1,9,7);
-mb.addSphere(x-jx*0.6,y+trunkH+1.65*scale,z+jz*0.5,0.68*scale,1.15*scale,0.68*scale,c2,9,7);
-mb.addSphere(x+jx*0.4,y+trunkH+2.65*scale,z-jz*0.5,0.50*scale,1.05*scale,0.50*scale,c3,8,6);
-mb.addCone(x,y+trunkH+3.65*scale,z,0.34*scale,1.25*scale,c4,8);
-}else if(style==="pine"){
-const c1=matMatte(0.09,0.24,0.20);
-const c2=matMatte(0.13,0.33,0.25);
-const c3=matMatte(0.18,0.41,0.30);
-mb.addCone(x,y+trunkH+0.45*scale,z,1.45*scale,1.55*scale,c1,10);
-mb.addCone(x+jx*0.5,y+trunkH+1.25*scale,z-jz*0.5,1.15*scale,1.50*scale,c2,10);
-mb.addCone(x-jx*0.4,y+trunkH+2.05*scale,z+jz*0.4,0.82*scale,1.40*scale,c2,9);
-mb.addCone(x,y+trunkH+2.85*scale,z,0.46*scale,1.25*scale,c3,8);
-}else if(style==="blossom"){
-const f1=matMatte(0.18,0.46,0.26);
-const f2=matEmissive(0.92,0.54,0.64);
-const f3=matMatte(0.24,0.56,0.31);
-mb.addSphere(x,y+trunkH+0.85*scale,z,1.32*scale,0.92*scale,1.32*scale,f1,10,7);
-mb.addSphere(x+0.72*scale,y+trunkH+1.25*scale,z+0.42*scale,0.88*scale,0.74*scale,0.88*scale,f2,9,6);
-mb.addSphere(x-0.62*scale,y+trunkH+1.12*scale,z-0.48*scale,0.95*scale,0.78*scale,0.95*scale,f3,9,6);
-mb.addSphere(x-0.15*scale,y+trunkH+1.65*scale,z+0.25*scale,0.72*scale,0.62*scale,0.72*scale,f2,8,6);
-}else{
-const f1=matMatte(0.14,0.38,0.20);
-const f2=matMatte(0.22,0.50,0.25);
-const f3=matMatte(0.28,0.58,0.29);
-mb.addSphere(x,y+trunkH+0.75*scale,z,1.30*scale,0.88*scale,1.30*scale,f1,10,7);
-mb.addSphere(x+0.55*scale+jx,y+trunkH+1.25*scale,z-0.35*scale,0.95*scale,0.75*scale,0.95*scale,f2,9,6);
-mb.addSphere(x-0.45*scale,y+trunkH+1.48*scale,z+0.38*scale,0.85*scale,0.72*scale,0.85*scale,f3,8,6);
-}
-}
-export function addWaterPlane(mb,cx,yLevel,cz,spanX,spanZ,segs,colorRgb){
-const[r,g,b]=matWater(colorRgb[0],colorRgb[1],colorRgb[2]);
-const stride=segs+1;
-const base=mb.vertCount();
-for(let j=0;j<=segs;j++){
-for(let i=0;i<=segs;i++){
-const u=i/segs,v=j/segs;
-const px=cx+(u-0.5)*spanX;
-const pz=cz+(v-0.5)*spanZ;
-mb.pushVert(px,yLevel,pz,0,1,0,r,g,b,u*6,v*6);
-}
-}
-for(let j=0;j<segs;j++){
-for(let i=0;i<segs;i++){
-const a=base+j*stride+i;
-mb.addQuad(a,a+stride,a+stride+1,a+1);
-}
-}
-}
-export function addSailboat(mb,x,y,z,yaw,timeSec,phase=0){
-const bob=Math.sin(timeSec*1.8+phase)*0.08;
-const roll=Math.sin(timeSec*1.3+phase)*0.06;
-const ca=Math.cos(yaw),sa=Math.sin(yaw);
-const cr=Math.cos(roll),sr=Math.sin(roll);
-const hullCol=matMatte(0.48,0.28,0.16);
-const deckCol=matMatte(0.68,0.52,0.34);
-const trimCol=matMetal(0.88,0.70,0.30);
-const sailCol=matMatte(0.96,0.93,0.85);
-const jibCol=matMatte(0.94,0.86,0.74);
-const lampCol=matEmissive(0.98,0.80,0.36);
-const toW=(lx,ly,lz)=>{
-const rx=lx*cr-ly*sr;
-const ry=lx*sr+ly*cr;
-return[x+rx*ca+lz*sa,y+bob+ry,z-rx*sa+lz*ca];
-};
-const nW=(nx,ny,nz)=>{
-const rx=nx*cr-ny*sr;
-const ry=nx*sr+ny*cr;
-return[rx*ca+nz*sa,ry,-rx*sa+nz*ca];
-};
-const hullSections=[
-[-1.30,0.34,0.42,0.04,0.42],
-[-0.55,0.56,0.46,-0.04,0.38],
-[0.45,0.52,0.48,-0.02,0.40],
-[1.25,0.24,0.52,0.06,0.48],
-[1.75,0.02,0.62,0.18,0.60],
-];
-const[hr,hg,hb]=hullCol;
-const[dr,dg,db]=deckCol;
-for(let s=0;s<hullSections.length-1;s++){
-const[z0,w0,top0,bot0]=hullSections[s];
-const[z1,w1,top1,bot1]=hullSections[s+1];
-for(const side of[-1,1]){
-const a=mb.pushVert(...toW(side*w0,top0,z0),...nW(side*0.9,0.25,0),hr,hg,hb);
-const b=mb.pushVert(...toW(side*w1,top1,z1),...nW(side*0.9,0.25,0),hr,hg,hb);
-const c=mb.pushVert(...toW(side*w1*0.55,bot1,z1),...nW(side*0.7,-0.6,0),hr,hg,hb);
-const d=mb.pushVert(...toW(side*w0*0.55,bot0,z0),...nW(side*0.7,-0.6,0),hr,hg,hb);
-if(side>0)mb.addQuad(a,b,c,d);else mb.addQuad(d,c,b,a);
-}
-const d0=mb.pushVert(...toW(-w0,top0,z0),...nW(0,1,0),dr,dg,db);
-const d1=mb.pushVert(...toW(w0,top0,z0),...nW(0,1,0),dr,dg,db);
-const d2=mb.pushVert(...toW(w1,top1,z1),...nW(0,1,0),dr,dg,db);
-const d3=mb.pushVert(...toW(-w1,top1,z1),...nW(0,1,0),dr,dg,db);
-mb.addQuad(d0,d1,d2,d3);
-}
-mb.addBox(...toW(0,0.52,-0.35),0.58,0.22,0.85,trimCol,yaw);
+export function addWaterPlane(mb,cx,yL,cz,sx,sz,segs,rgb){const[r,g,b]=matWater(rgb[0],rgb[1],rgb[2]);addGrid(mb,segs,segs,(u,v)=>mb.pushVert(cx+(u-0.5)*sx,yL,cz+(v-0.5)*sz,0,1,0,r,g,b,u*6,v*6));}
+export function addSailboat(mb,x,y,z,yaw,t,ph=0){
+const bob=_S(t*1.8+ph)*0.08,ca=_C(yaw),sa=_S(yaw),bw=0.28+_S(t*2.4+ph)*0.1,toW=(lx,ly,lz)=>[x+lx*ca+lz*sa,y+bob+ly,z-lx*sa+lz*ca];
+mb.addBox(x,y+bob+0.26,z,1.05,0.38,2.6,matMatte(0.48,0.28,0.16),yaw);mb.addBox(...toW(0,0.52,-0.35),0.58,0.22,0.85,matMetal(0.88,0.70,0.30),yaw);
 addTaperedCylinder(mb,x,y+bob+0.42,z,0.06,0.032,3.1,matMatte(0.36,0.24,0.14),7,false);
-const billow=0.28+Math.sin(timeSec*2.4+phase)*0.10;
-const[sr0,sg0,sb0]=sailCol;
-const mHead=toW(0,3.40,0.05);
-const mTack=toW(0,0.88,0.05);
-const mClew=toW(billow*0.4,0.85,-1.45);
-const mBelly=toW(billow,1.95,-0.52);
-const sn=nW(0.95,0.12,-0.25);
-const vH=mb.pushVert(...mHead,...sn,sr0,sg0,sb0);
-const vT=mb.pushVert(...mTack,...sn,sr0,sg0,sb0);
-const vC=mb.pushVert(...mClew,...sn,sr0,sg0,sb0);
-const vB=mb.pushVert(...mBelly,...sn,sr0,sg0,sb0);
-mb.idxPush(vH,vT,vB,vT,vC,vB,vC,vH,vB);
-mb.idxPush(vB,vT,vH,vB,vC,vT,vB,vH,vC);
-const[jr,jg,jb]=jibCol;
-const jHead=toW(0,3.05,0.08);
-const jTack=toW(0,0.72,1.68);
-const jClew=toW(billow*0.75,0.96,0.22);
-const jv0=mb.pushVert(...jHead,...sn,jr,jg,jb);
-const jv1=mb.pushVert(...jTack,...sn,jr,jg,jb);
-const jv2=mb.pushVert(...jClew,...sn,jr,jg,jb);
-mb.idxPush(jv0,jv1,jv2,jv2,jv1,jv0);
-mb.addSphere(...toW(0,0.78,-1.25),0.11,0.14,0.11,lampCol,7,6);
+const[sr,sg,sb]=matMatte(0.96,0.93,0.85),sn=[ca,0.1,-sa],p=(pt)=>mb.pushVert(...pt,...sn,sr,sg,sb);
+const h=p(toW(0,3.4,0.05)),tk=p(toW(0,0.88,0.05)),cl=p(toW(bw*0.5,0.85,-1.45)),j0=p(toW(0,3.05,0.08)),j1=p(toW(0,0.72,1.65)),j2=p(toW(bw*0.7,0.96,0.22));
+mb.idxPush(h,tk,cl,cl,tk,h,j0,j1,j2,j2,j1,j0);mb.addSphere(...toW(0,0.78,-1.25),0.11,0.14,0.11,matEmissive(0.98,0.80,0.36),7,6);
 }
-export function addSentinelDrone(mb,x,y,z,yaw,timeSec,accentCol,coreCol){
-const pulse=1.0+Math.sin(timeSec*4.5)*0.10;
-mb.addSphere(x,y,z,0.36,0.28,0.42,matMetal(0.24,0.28,0.36),10,8);
-mb.addSphere(x,y,z,0.20*pulse,0.20*pulse,0.22*pulse,coreCol,9,7);
-addTorus(mb,x,y,z,0.64,0.055,accentCol,18,6,Math.sin(timeSec*1.7)*0.55,Math.cos(timeSec*1.3)*0.45,timeSec*1.9);
-addTorus(mb,x,y,z,0.48,0.04,coreCol,14,5,-Math.cos(timeSec*2.1)*0.6,Math.sin(timeSec*1.6)*0.5,-timeSec*2.6);
-const ca=Math.cos(yaw),sa=Math.sin(yaw);
-mb.addBox(x+ca*0.58,y+0.06,z-sa*0.58,0.48,0.05,0.22,accentCol,yaw);
-mb.addBox(x-ca*0.58,y+0.06,z+sa*0.58,0.48,0.05,0.22,accentCol,yaw);
+export function addSentinelDrone(mb,x,y,z,yaw,t,ac,cc){
+const p=1+_S(t*4.5)*0.1,ca=_C(yaw),sa=_S(yaw);mb.addSphere(x,y,z,0.36,0.28,0.42,matMetal(0.24,0.28,0.36),9,7);mb.addSphere(x,y,z,0.2*p,0.2*p,0.22*p,cc,8,6);
+addTorus(mb,x,y,z,0.64,0.05,ac,16,5,_S(t*1.7)*0.55,_C(t*1.3)*0.45,t*1.9);mb.addBox(x+ca*0.58,y+0.06,z-sa*0.58,0.48,0.05,0.22,ac,yaw);mb.addBox(x-ca*0.58,y+0.06,z+sa*0.58,0.48,0.05,0.22,ac,yaw);
 }
-export function addSeabird(mb,x,y,z,yaw,flapPhase,color){
-const[r,g,b]=color;
-const fx=Math.sin(yaw),fz=Math.cos(yaw);
-const rx=Math.cos(yaw),rz=-Math.sin(yaw);
-const wingLift=Math.sin(flapPhase)*0.34;
-mb.addBox(x,y,z,0.12,0.09,0.42,color,yaw);
-const c0=mb.pushVert(x+fx*0.12,y,z+fz*0.12,0,1,0,r,g,b,0,0);
-const c1=mb.pushVert(x-fx*0.14,y,z-fz*0.14,0,1,0,r,g,b,0,1);
-const wL=mb.pushVert(x+rx*0.68,y+wingLift,z+rz*0.68,0,1,0,r,g,b,1,0.5);
-const wR=mb.pushVert(x-rx*0.68,y+wingLift,z-rz*0.68,0,1,0,r,g,b,1,0.5);
-mb.idxPush(c0,c1,wL,c1,c0,wL);
-mb.idxPush(c1,c0,wR,c0,c1,wR);
+export function addSeabird(mb,x,y,z,yaw,fp,col){
+const[r,g,b]=col,fx=_S(yaw),fz=_C(yaw),rx=_C(yaw),rz=-_S(yaw),wl=_S(fp)*0.34;mb.addBox(x,y,z,0.12,0.09,0.42,col,yaw);
+const c0=mb.pushVert(x+fx*0.12,y,z+fz*0.12,0,1,0,r,g,b,0,0),c1=mb.pushVert(x-fx*0.14,y,z-fz*0.14,0,1,0,r,g,b,0,1),wL=mb.pushVert(x+rx*0.68,y+wl,z+rz*0.68,0,1,0,r,g,b,1,0.5),wR=mb.pushVert(x-rx*0.68,y+wl,z-rz*0.68,0,1,0,r,g,b,1,0.5);
+mb.idxPush(c0,c1,wL,c1,c0,wL,c1,c0,wR,c0,c1,wR);
 }
+const mkNpc=([id,name,style,directive,directiveIdx,defaultGesture,waypoints])=>({id,name,style,directive,directiveIdx,defaultGesture,waypoints});
 export const WORLD_PACKS=[
-{
-idx:0,
-slug:"sunspire-regatta",
-title:"Sunspire Harbor Regatta",
-seed:7,
-sky:[0.24,0.52,0.78],
-fog:[0.58,0.72,0.80],
-anchor:[0.0,2.8,0.0],
-dist:19.5,
-npcs:[
-{
-id:"harbor-pilot",
-name:"Captain Soren",
-style:"harbor-pilot",
-directive:"Patrol perimeter",
-directiveIdx:0,
-defaultGesture:"spyglass",
-waypoints:[[-4.8,5.2],[4.2,5.4],[5.8,-1.8],[-3.8,-3.5]],
-},
-{
-id:"wind-warden",
-name:"Engineer Talia",
-style:"wind-warden",
-directive:"Inspect beacon",
-directiveIdx:1,
-defaultGesture:"inspect",
-waypoints:[[-6.0,2.5],[-2.5,6.2],[2.2,6.0],[-5.2,4.4]],
-},
-],
-},
-{
-idx:1,
-slug:"meridian-observatory",
-title:"Meridian Celestial Observatory",
-seed:256,
-sky:[0.08,0.14,0.34],
-fog:[0.20,0.28,0.48],
-anchor:[0.0,3.6,0.0],
-dist:20.0,
-npcs:[
-{
-id:"astronomer-lyra",
-name:"Astronomer Lyra",
-style:"astronomer",
-directive:"Inspect beacon",
-directiveIdx:1,
-defaultGesture:"sky",
-waypoints:[[0.0,6.2],[6.0,2.2],[4.8,-5.0],[-5.4,-3.6]],
-},
-],
-},
-{
-idx:2,
-slug:"glasshouse-chronicle",
-title:"Glasshouse Botanical Chronicle",
-seed:108,
-sky:[0.24,0.50,0.46],
-fog:[0.48,0.64,0.56],
-anchor:[0.0,3.4,0.0],
-dist:19.5,
-npcs:[
-{
-id:"archivist-rowan",
-name:"Archivist Rowan",
-style:"archivist",
-directive:"Patrol perimeter",
-directiveIdx:0,
-defaultGesture:"inspect",
-waypoints:[[-5.2,4.2],[4.8,4.6],[5.2,-4.4],[-4.8,-4.6]],
-},
-],
-},
-{
-idx:3,
-slug:"starfall-bastion",
-title:"Starfall Bastion Arena",
-seed:42,
-sky:[0.16,0.16,0.28],
-fog:[0.34,0.26,0.36],
-anchor:[0.0,3.8,0.0],
-dist:21.0,
-npcs:[
-{
-id:"marshal-vesper",
-name:"Marshal Vesper",
-style:"arbiter",
-directive:"Patrol perimeter",
-directiveIdx:0,
-defaultGesture:"salute",
-waypoints:[[-6.2,6.2],[6.2,6.2],[6.2,-6.2],[-6.2,-6.2]],
-},
-],
-},
-];
-export function computeTerrainHeight(stageMode,domainIdx,seedNum,x,z){
-if(stageMode==="blank")return 0.0;
-const r=Math.hypot(x,z);
-const n=fbm2(x*0.08,z*0.08,seedNum)-0.5;
-if(domainIdx===0){
-const mainIsland=Math.max(0,1.0-Math.pow(r/11.2,2.6))*1.45;
-const eastPen=Math.exp(-((x-8.5)*(x-8.5)+(z+4.2)*(z+4.2))/24.0)*1.55;
-const northTerrace=Math.exp(-((x-2.6)*(x-2.6)+(z+9.2)*(z+9.2))/26.0)*1.65;
-const westCove=Math.exp(-((x+6.5)*(x+6.5)+(z-5.0)*(z-5.0))/22.0)*1.1;
-const h=-1.15+Math.max(mainIsland,eastPen,northTerrace,westCove)+n*0.45;
-return r<6.2?Math.max(0.42,h*0.4+0.42):h;
+["sunspire-regatta","Sunspire Harbor Regatta",7,[0.24,0.52,0.78],[0.58,0.72,0.80],[0,2.8,0],19.5,[["harbor-pilot","Captain Soren","harbor-pilot","Patrol perimeter",0,"spyglass",[[-4.8,5.2],[4.2,5.4],[5.8,-1.8],[-3.8,-3.5]]],["wind-warden","Engineer Talia","wind-warden","Inspect beacon",1,"inspect",[[-6,2.5],[-2.5,6.2],[2.2,6],[-5.2,4.4]]]]],
+["meridian-observatory","Meridian Celestial Observatory",256,[0.08,0.14,0.34],[0.20,0.28,0.48],[0,3.6,0],20,[["astronomer-lyra","Astronomer Lyra","astronomer","Inspect beacon",1,"sky",[[0,6.2],[6,2.2],[4.8,-5],[-5.4,-3.6]]]]],
+["glasshouse-chronicle","Glasshouse Botanical Chronicle",108,[0.24,0.50,0.46],[0.48,0.64,0.56],[0,3.4,0],19.5,[["archivist-rowan","Archivist Rowan","archivist","Patrol perimeter",0,"inspect",[[-5.2,4.2],[4.8,4.6],[5.2,-4.4],[-4.8,-4.6]]]]],
+["starfall-bastion","Starfall Bastion Arena",42,[0.16,0.16,0.28],[0.34,0.26,0.36],[0,3.8,0],21,[["marshal-vesper","Marshal Vesper","arbiter","Patrol perimeter",0,"salute",[[-6.2,6.2],[6.2,6.2],[6.2,-6.2],[-6.2,-6.2]]]]],
+].map(([slug,title,seed,sky,fog,anchor,dist,npcs],idx)=>({idx,slug,title,seed,sky,fog,anchor,dist,npcs:npcs.map(mkNpc)}));
+export function computeTerrainHeight(sm,di,sn,x,z){
+if(sm==="blank")return 0;const r=_H(x,z),n=fbm2(x*0.08,z*0.08,sn)-0.5;
+if(di===0){const m=_X(0,1-_M.pow(r/11.2,2.6))*1.45,e=_M.exp(-((x-8.5)**2+(z+4.2)**2)/24)*1.55,nt=_M.exp(-((x-2.6)**2+(z+9.2)**2)/26)*1.65,w=_M.exp(-((x+6.5)**2+(z-5)**2)/22)*1.1,h=-1.15+_X(m,e,nt,w)+n*0.45;return r<6.2?_X(0.42,h*0.4+0.42):h;}
+if(di===1)return(r<9.5?0.65:0.65+(r-9.5)*0.16)+_S(x*0.11+0.4)*_C(z*0.11)*1.25*_N(1,r/12)+n*0.85;
+if(di===2){const sd=_A(x-(_S(z*0.16)*4.5+6.2));return 0.35+_X(0,r-9)*0.11+n*0.6+(sd<2.8?-0.95*_C((sd/2.8)*_P*0.5):0);}
+return r<9.2?0.55:r<12.5?-0.75+_A(r-10.85)*0.42:0.65+(r-12.5)*0.24+n*1.15;
 }
-if(domainIdx===1){
-const plaza=r<9.5?0.65:0.65+(r-9.5)*0.16;
-const ridge=Math.sin(x*0.11+0.4)*Math.cos(z*0.11)*1.25*Math.min(1,r/12.0);
-return plaza+ridge+n*0.85;
-}
-if(domainIdx===2){
-const streamCenter=Math.sin(z*0.16)*4.5+6.2;
-const streamDist=Math.abs(x-streamCenter);
-const channel=streamDist<2.8?-0.95*Math.cos((streamDist/2.8)*Math.PI*0.5):0;
-const valley=0.35+Math.max(0,r-9.0)*0.11+n*0.6;
-return valley+channel;
-}
-if(r<9.2)return 0.55;
-if(r<12.5)return-0.75+Math.abs(r-10.85)*0.42;
-return 0.65+(r-12.5)*0.24+n*1.15;
-}
-function terrainBiomeColor(domainIdx,x,y,z,ny,noiseVal){
-const shade=0.90+noiseVal*0.22;
-if(domainIdx===0){
-if(y<-0.35)return matMatte(0.14*shade,0.30*shade,0.38*shade);
-if(y<0.18)return matMatte(0.76*shade,0.68*shade,0.52*shade);
-if(ny<0.84)return matMatte(0.58*shade,0.55*shade,0.48*shade);
-return matMatte(0.24*shade,0.48*shade,0.28*shade);
-}
-if(domainIdx===1){
-if(y>2.6)return matMatte(0.76*shade,0.80*shade,0.88*shade);
-if(ny<0.82)return matMatte(0.18*shade,0.20*shade,0.28*shade);
-return matMatte(0.24*shade,0.27*shade,0.36*shade);
-}
-if(domainIdx===2){
-if(y<-0.25)return matMatte(0.20*shade,0.34*shade,0.26*shade);
-if(ny<0.86)return matMatte(0.54*shade,0.46*shade,0.34*shade);
-return matMatte(0.20*shade,0.50*shade,0.26*shade);
-}
-if(y<-0.45)return matEmissive(0.92,0.34,0.10);
-if(ny<0.84)return matMatte(0.14*shade,0.15*shade,0.20*shade);
-return matMatte(0.20*shade,0.22*shade,0.28*shade);
-}
+function biomeCol(di,y,ny,nv){const s=0.9+nv*0.22;if(di===0)return y<-0.35?matMatte(0.14*s,0.3*s,0.38*s):y<0.18?matMatte(0.76*s,0.68*s,0.52*s):ny<0.84?matMatte(0.58*s,0.55*s,0.48*s):matMatte(0.24*s,0.48*s,0.28*s);if(di===1)return y>2.6?matMatte(0.76*s,0.8*s,0.88*s):ny<0.82?matMatte(0.18*s,0.2*s,0.28*s):matMatte(0.24*s,0.27*s,0.36*s);if(di===2)return y<-0.25?matMatte(0.2*s,0.34*s,0.26*s):ny<0.86?matMatte(0.54*s,0.46*s,0.34*s):matMatte(0.2*s,0.5*s,0.26*s);return y<-0.45?matEmissive(0.92,0.34,0.1):ny<0.84?matMatte(0.14*s,0.15*s,0.2*s):matMatte(0.2*s,0.22*s,0.28*s);}
 export function buildBlankStageStatic(mb){
-const gridN=20;
-const halfSpan=20.0;
-const stride=gridN+1;
-const base=mb.vertCount();
-for(let j=0;j<=gridN;j++){
-for(let i=0;i<=gridN;i++){
-const u=i/gridN,v=j/gridN;
-const x=(u*2-1)*halfSpan,z=(v*2-1)*halfSpan;
-const r=Math.hypot(x,z);
-const fade=Math.max(0.55,1.0-r*0.022);
-const col=matMatte(0.16*fade,0.18*fade,0.22*fade);
-mb.pushVert(x,0,z,0,1,0,col[0],col[1],col[2],u*10,v*10);
+addGrid(mb,20,20,(u,v)=>{const x=(u*2-1)*20,z=(v*2-1)*20,f=_X(0.55,1-_H(x,z)*0.022),c=matMatte(0.16*f,0.18*f,0.22*f);mb.pushVert(x,0,z,0,1,0,c[0],c[1],c[2],u*10,v*10);});
+addTaperedCylinder(mb,0,0,0,6.4,6,0.14,matMatte(0.24,0.27,0.33),30,true);addTaperedCylinder(mb,0,0.14,0,5.2,5,0.06,matMatte(0.28,0.31,0.38),30,true);
+addTorus(mb,0,0.15,0,6.1,0.06,matMetal(0.76,0.72,0.62),32,6);addTorus(mb,0,0.04,0,10.5,0.045,matMetal(0.42,0.48,0.58),36,6);
+mb.addBox(3.2,0.21,0,6.2,0.025,0.06,matEmissive(0.92,0.34,0.28));mb.addBox(0,0.21,3.2,0.06,0.025,6.2,matEmissive(0.24,0.72,0.96));
+for(let k=0;k<4;k++){const a=(k/4)*_P2+_P*0.25,px=_C(a)*11.2,pz=_S(a)*11.2;addTaperedCylinder(mb,px,0,pz,0.22,0.14,3.6,matMetal(0.32,0.36,0.44),10,true);mb.addSphere(px,3.75,pz,0.24,0.24,0.24,matEmissive(0.72,0.86,0.98),8,6);}
 }
-}
-for(let j=0;j<gridN;j++){
-for(let i=0;i<gridN;i++){
-const a=base+j*stride+i;
-mb.addQuad(a,a+stride,a+stride+1,a+1);
-}
-}
-addTaperedCylinder(mb,0,0.0,0,6.4,6.0,0.14,matMatte(0.24,0.27,0.33),32,true);
-addTaperedCylinder(mb,0,0.14,0,5.2,5.0,0.06,matMatte(0.28,0.31,0.38),32,true);
-addTorus(mb,0,0.15,0,6.1,0.06,matMetal(0.76,0.72,0.62),36,7);
-addTorus(mb,0,0.04,0,10.5,0.045,matMetal(0.42,0.48,0.58),40,6);
-mb.addBox(3.2,0.21,0,6.2,0.025,0.06,matEmissive(0.92,0.34,0.28));
-mb.addBox(0,0.21,3.2,0.06,0.025,6.2,matEmissive(0.24,0.72,0.96));
-for(let k=0;k<4;k++){
-const a=(k/4)*Math.PI*2+Math.PI*0.25;
-const px=Math.cos(a)*11.2,pz=Math.sin(a)*11.2;
-addTaperedCylinder(mb,px,0,pz,0.22,0.14,3.6,matMetal(0.32,0.36,0.44),10,true);
-mb.addSphere(px,3.75,pz,0.24,0.24,0.24,matEmissive(0.72,0.86,0.98),8,6);
-}
-}
-export function buildDomainWorldStatic(mb,domainIdx,seedNum,lodRank,heightFn){
-const gridN=lodRank>=3?44:lodRank===2?32:20;
-const halfSpan=30.0;
-const stride=gridN+1;
-const base=mb.vertCount();
-for(let j=0;j<=gridN;j++){
-for(let i=0;i<=gridN;i++){
-const u=i/gridN,v=j/gridN;
-const x=(u*2-1)*halfSpan,z=(v*2-1)*halfSpan;
-const y=heightFn(x,z);
-const hL=heightFn(x-0.45,z),hR=heightFn(x+0.45,z);
-const hD=heightFn(x,z-0.45),hU=heightFn(x,z+0.45);
-const nx=hL-hR,ny=0.9,nz=hD-hU;
-const nl=Math.hypot(nx,ny,nz)||1;
-const nVal=fbm2(x*0.22,z*0.22,seedNum+99);
-const col=terrainBiomeColor(domainIdx,x,y,z,ny/nl,nVal);
-mb.pushVert(x,y,z,nx/nl,ny/nl,nz/nl,col[0],col[1],col[2],u*12,v*12);
-}
-}
-for(let j=0;j<gridN;j++){
-for(let i=0;i<gridN;i++){
-const a=base+j*stride+i;
-mb.addQuad(a,a+stride,a+stride+1,a+1);
-}
-}
-const limestone=matMatte(0.84,0.80,0.72);
-const warmStone=matMatte(0.72,0.68,0.60);
-const basalt=matMatte(0.18,0.20,0.26);
-const brass=matMetal(0.90,0.72,0.30);
-const steel=matMetal(0.54,0.60,0.70);
-const terracotta=matMatte(0.78,0.38,0.22);
-const prismCyan=matEmissive(0.28,0.88,0.98);
-const warmAmber=matEmissive(0.98,0.76,0.32);
-if(domainIdx===0){
-addWaterPlane(mb,0,-0.32,0,240,240,lodRank>=2?32:16,[0.08,0.44,0.62]);
-const h0=heightFn(0,0);
-addTaperedCylinder(mb,0,h0-0.3,0,6.2,5.6,0.65,warmStone,8,true);
-addTaperedCylinder(mb,0,h0+0.35,0,4.4,4.0,0.45,limestone,8,true);
-addTorus(mb,0,h0+0.82,0,4.15,0.11,brass,24,7);
-addTaperedCylinder(mb,0,h0+0.8,0,2.25,1.75,2.6,limestone,12,true);
-addTaperedCylinder(mb,0,h0+3.4,0,1.65,1.25,4.2,limestone,12,true);
-addTorus(mb,0,h0+3.4,0,1.72,0.14,brass,20,7);
-addTaperedCylinder(mb,0,h0+7.5,0,2.05,2.15,0.38,warmStone,14,true);
-addTorus(mb,0,h0+8.35,0,2.08,0.08,brass,24,6);
-for(let k=0;k<6;k++){
-const a=(k/6)*Math.PI*2;
-addTaperedCylinder(mb,Math.cos(a)*1.15,h0+7.88,Math.sin(a)*1.15,0.09,0.09,2.0,brass,6,false);
-}
-addRibbedDome(mb,0,h0+9.85,0,1.45,1.55,6,brass,matMetal(0.24,0.62,0.56),14);
-addCrystal(mb,0,h0+11.75,0,0.28,0.95,warmAmber);
-for(let k=0;k<6;k++){
-const a=(k/6)*Math.PI*2+0.35;
-const px=Math.cos(a)*7.6,pz=Math.sin(a)*7.6;
-const py=heightFn(px,pz);
-if(py<0.05)continue;
-mb.addBox(px,py+0.25,pz,1.1,0.5,1.1,warmStone,a);
-addTaperedCylinder(mb,px,py+0.5,pz,0.36,0.30,3.6,limestone,10,true);
-mb.addBox(px,py+4.2,pz,0.95,0.28,0.95,brass,a);
-mb.addSphere(px,py+4.65,pz,0.28,0.34,0.28,warmAmber,8,6);
-}
-addArch(mb,5.4,-0.45,-2.5,5.8,2.1,0.45,2.2,limestone,-0.46,10);
-mb.addSphere(3.4,1.85,-1.6,0.22,0.28,0.22,warmAmber,8,6);
-mb.addSphere(7.3,1.85,-3.4,0.22,0.28,0.22,warmAmber,8,6);
-addArch(mb,-1.2,-0.35,11.4,8.2,5.8,0.45,0.85,brass,0.15,14);
-addTorus(mb,-1.2,5.2,11.4,2.2,0.14,brass,22,7,Math.PI*0.5,0,0.15);
-addCrystal(mb,-1.2,5.2,11.4,0.42,1.1,prismCyan);
-mb.addBox(-4.8,0.18,9.6,2.2,0.28,6.2,matMatte(0.44,0.30,0.18),0.12);
-for(let p=-2;p<=2;p++){
-addTaperedCylinder(mb,-5.8,-0.8,9.6+p*1.4,0.12,0.11,1.3,matMatte(0.32,0.22,0.14),6,false);
-addTaperedCylinder(mb,-3.8,-0.8,9.6+p*1.4,0.12,0.11,1.3,matMatte(0.32,0.22,0.14),6,false);
-}
-const trees=[
-[-6.8,-4.6,1.1,"cypress"],[-8.2,1.8,0.95,"cypress"],[-4.2,-7.8,1.15,"pine"],
-[2.6,-10.4,1.2,"cypress"],[8.8,-5.8,1.0,"pine"],[6.8,3.8,0.95,"cypress"],
-[-7.4,5.4,1.05,"canopy"],[10.4,-2.6,0.9,"cypress"],
-];
-trees.forEach(([tx,tz,sc,st],idx)=>{
-const ty=heightFn(tx,tz);
-if(ty>0.05)addTree(mb,tx,ty,tz,sc,st,idx);
-});
-}else if(domainIdx===1){
-addWaterPlane(mb,0,0.52,0,15.5,15.5,16,[0.12,0.20,0.38]);
-const h0=heightFn(0,0);
-addTaperedCylinder(mb,0,h0-0.1,0,5.2,4.8,1.1,basalt,16,true);
-addTorus(mb,0,h0+1.02,0,4.9,0.12,brass,28,7);
-addTaperedCylinder(mb,0,h0+1.0,0,3.8,3.6,2.8,basalt,16,true);
-addRibbedDome(mb,0,h0+3.8,0,3.7,3.4,8,brass,matMetal(0.20,0.26,0.42),18);
-addCrystal(mb,0,h0+7.6,0,0.65,1.4,prismCyan);
-for(let k=0;k<4;k++){
-const a=(k/4)*Math.PI*2;
-mb.addBox(Math.cos(a)*6.8,0.72,Math.sin(a)*6.8,5.2,0.32,1.8,warmStone,a);
-}
-for(let k=0;k<8;k++){
-const a=(k/8)*Math.PI*2+0.39;
-const px=Math.cos(a)*10.6,pz=Math.sin(a)*10.6;
-const py=heightFn(px,pz);
-addTaperedCylinder(mb,px,py-0.2,pz,0.72,0.34,5.4,basalt,4,true);
-addTorus(mb,px,py+3.6,pz,0.56,0.08,brass,12,5);
-addCrystal(mb,px,py+5.75,pz,0.28,0.85,prismCyan);
-}
-for(let k=0;k<10;k++){
-const a=(k/10)*Math.PI*2+0.2;
-const rad=14.5+(k%3)*2.2;
-const tx=Math.cos(a)*rad,tz=Math.sin(a)*rad;
-addTree(mb,tx,heightFn(tx,tz),tz,1.15,"pine",k);
-}
-}else if(domainIdx===2){
-buildBotanicalGlasshouseStatic(mb,heightFn,{limestone,brass,terracotta});
+export function buildDomainWorldStatic(mb,di,sn,lod,hf){
+const gn=lod>=3?44:lod===2?32:20;
+addGrid(mb,gn,gn,(u,v)=>{const x=(u*2-1)*30,z=(v*2-1)*30,y=hf(x,z),nx=hf(x-0.45,z)-hf(x+0.45,z),ny=0.9,nz=hf(x,z-0.45)-hf(x,z+0.45),nl=_H(nx,ny,nz)||1,c=biomeCol(di,y,ny/nl,fbm2(x*0.22,z*0.22,sn+99));mb.pushVert(x,y,z,nx/nl,ny/nl,nz/nl,c[0],c[1],c[2],u*12,v*12);});
+const ls=matMatte(0.84,0.8,0.72),ws=matMatte(0.72,0.68,0.6),bs=matMatte(0.18,0.2,0.26),br=matMetal(0.9,0.72,0.3),st=matMetal(0.54,0.6,0.7),tc=matMatte(0.78,0.38,0.22),pc=matEmissive(0.28,0.88,0.98),wa=matEmissive(0.98,0.76,0.32),h0=hf(0,0);
+if(di===0){
+addWaterPlane(mb,0,-0.32,0,240,240,lod>=2?28:16,[0.08,0.44,0.62]);
+addTaperedCylinder(mb,0,h0-0.3,0,6.2,5.6,0.65,ws,8,true);addTaperedCylinder(mb,0,h0+0.35,0,4.4,4,0.45,ls,8,true);addTorus(mb,0,h0+0.82,0,4.15,0.11,br,22,6);
+addTaperedCylinder(mb,0,h0+0.8,0,2.25,1.75,2.6,ls,12,true);addTaperedCylinder(mb,0,h0+3.4,0,1.65,1.25,4.2,ls,12,true);addTorus(mb,0,h0+3.4,0,1.72,0.14,br,18,6);
+addTaperedCylinder(mb,0,h0+7.5,0,2.05,2.15,0.38,ws,12,true);addTorus(mb,0,h0+8.35,0,2.08,0.08,br,20,6);
+for(let k=0;k<6;k++){const a=(k/6)*_P2;addTaperedCylinder(mb,_C(a)*1.15,h0+7.88,_S(a)*1.15,0.09,0.09,2,br,6,false);}
+addRibbedDome(mb,0,h0+9.85,0,1.45,1.55,6,br,matMetal(0.24,0.62,0.56),12);addCrystal(mb,0,h0+11.75,0,0.28,0.95,wa);
+for(let k=0;k<6;k++){const a=(k/6)*_P2+0.35,px=_C(a)*7.6,pz=_S(a)*7.6,py=hf(px,pz);if(py<0.05)continue;mb.addBox(px,py+0.25,pz,1.1,0.5,1.1,ws,a);addTaperedCylinder(mb,px,py+0.5,pz,0.36,0.3,3.6,ls,10,true);mb.addBox(px,py+4.2,pz,0.95,0.28,0.95,br,a);mb.addSphere(px,py+4.65,pz,0.28,0.34,0.28,wa,8,6);}
+addArch(mb,5.4,-0.45,-2.5,5.8,2.1,0.45,2.2,ls,-0.46,10);addArch(mb,-1.2,-0.35,11.4,8.2,5.8,0.45,0.85,br,0.15,12);addTorus(mb,-1.2,5.2,11.4,2.2,0.14,br,20,6,_P*0.5,0,0.15);addCrystal(mb,-1.2,5.2,11.4,0.42,1.1,pc);
+mb.addBox(-4.8,0.18,9.6,2.2,0.28,6.2,matMatte(0.44,0.3,0.18),0.12);
+[[-6.8,-4.6,1.1,"cypress"],[-8.2,1.8,0.95,"cypress"],[-4.2,-7.8,1.15,"pine"],[2.6,-10.4,1.2,"cypress"],[8.8,-5.8,1,"pine"],[6.8,3.8,0.95,"cypress"],[-7.4,5.4,1.05,"canopy"],[10.4,-2.6,0.9,"cypress"]].forEach(([tx,tz,sc,ty0],idx)=>{const ty=hf(tx,tz);if(ty>0.05)addTree(mb,tx,ty,tz,sc,ty0,idx);});
+}else if(di===1){
+addWaterPlane(mb,0,0.52,0,15.5,15.5,14,[0.12,0.2,0.38]);addTaperedCylinder(mb,0,h0-0.1,0,5.2,4.8,1.1,bs,14,true);addTorus(mb,0,h0+1.02,0,4.9,0.12,br,24,6);addTaperedCylinder(mb,0,h0+1,0,3.8,3.6,2.8,bs,14,true);addRibbedDome(mb,0,h0+3.8,0,3.7,3.4,8,br,matMetal(0.2,0.26,0.42),14);addCrystal(mb,0,h0+7.6,0,0.65,1.4,pc);
+for(let k=0;k<4;k++){const a=(k/4)*_P2;mb.addBox(_C(a)*6.8,0.72,_S(a)*6.8,5.2,0.32,1.8,ws,a);}
+for(let k=0;k<8;k++){const a=(k/8)*_P2+0.39,px=_C(a)*10.6,pz=_S(a)*10.6,py=hf(px,pz);addTaperedCylinder(mb,px,py-0.2,pz,0.72,0.34,5.4,bs,4,true);addTorus(mb,px,py+3.6,pz,0.56,0.08,br,12,5);addCrystal(mb,px,py+5.75,pz,0.28,0.85,pc);}
+for(let k=0;k<10;k++){const a=(k/10)*_P2+0.2,rad=14.5+(k%3)*2.2,tx=_C(a)*rad,tz=_S(a)*rad;addTree(mb,tx,hf(tx,tz),tz,1.15,"pine",k);}
+}else if(di===2){
+addWaterPlane(mb,6.2,-0.08,0,9,56,16,[0.14,0.56,0.52]);addTaperedCylinder(mb,0,h0-0.1,0,5.8,5.4,0.8,ls,14,true);addTaperedCylinder(mb,0,h0+0.7,0,4.9,4.9,2.8,matMetal(0.26,0.44,0.42),14,false);
+addRibbedDome(mb,0,h0+3.5,0,4.9,4.4,8,br,matEmissive(0.32,0.68,0.62),14);addTaperedCylinder(mb,-7.2,hf(-7.2,3.8),3.8,2.2,1.6,1.4,tc,8,true);addCrystal(mb,-7.2,hf(-7.2,3.8)+2.35,3.8,0.52,1.45,matEmissive(0.34,0.94,0.58));
+for(let k=-1;k<=1;k++)addArch(mb,6.2,-0.4,k*6.8,6.2,4.6,0.55,1.5,ls,_P*0.5,8);addWaterPlane(mb,6.2,4.35,0,1.1,20.5,8,[0.18,0.72,0.76]);
+[[-8.5,-5.5,1.2,"blossom"],[-10.2,2.4,1.15,"canopy"],[-6.4,8.8,1.1,"blossom"],[-1.5,-9.8,1.25,"canopy"],[2.8,9.6,1.1,"blossom"],[12.4,-4.5,1.2,"canopy"],[11.8,6.2,1.15,"blossom"],[-11.5,-1.2,1.05,"cypress"]].forEach(([tx,tz,sc,ty0],idx)=>addTree(mb,tx,hf(tx,tz),tz,sc,ty0,idx));
 }else{
-buildStarfallBastionStatic(mb,heightFn,{basalt,steel,prismCyan,warmAmber});
+addWaterPlane(mb,0,-0.45,0,28,28,14,[0.12,0.22,0.34]);addTaperedCylinder(mb,0,h0-0.2,0,8.8,8.4,0.45,bs,8,true);addTorus(mb,0,h0+0.28,0,8.4,0.14,st,22,6);
+for(let k=0;k<3;k++){const a=(k/3)*_P2;mb.addBox(_C(a)*1.15,h0+4.8,_S(a)*1.15,0.95,9.2,1.45,bs,a);mb.addBox(_C(a)*1.55,h0+4.8,_S(a)*1.55,0.28,8.8,0.42,st,a);}
+addCrystal(mb,0,h0+5.2,0,0.72,4.8,pc);
+for(let k=0;k<4;k++){const a=(k/4)*_P2,bx=_C(a)*5.6,bz=_S(a)*5.6;mb.addBox(bx,h0+0.85,bz,3.2,1.2,0.55,st,a+_P*0.5);mb.addBox(bx,h0+1.52,bz,2.8,0.14,0.22,wa,a+_P*0.5);mb.addBox(_C(a)*10.8,h0+0.15,_S(a)*10.8,4.4,0.35,2.6,st,a);}
+for(let k=0;k<4;k++){const a=(k/4)*_P2+_P*0.25,px=_C(a)*13.6,pz=_S(a)*13.6,py=hf(px,pz);addTaperedCylinder(mb,px,py-0.3,pz,1.1,0.75,6.5,bs,6,true);addTorus(mb,px,py+4.6,pz,1.15,0.12,pc,14,5);addCrystal(mb,px,py+7.1,pz,0.52,1.4,wa);}
 }
+}
+export function emitWorldDynamicMechanisms(mb,sm,di,t,hf){
+const br=matMetal(0.92,0.74,0.3),pc=matEmissive(0.28,0.9,0.98),wa=matEmissive(0.98,0.78,0.34),h0=hf(0,0);
+if(sm==="blank"){addTorus(mb,0,2.6+_S(t*1.4)*0.08,0,2.2,0.03,br,22,5,_S(t*0.6)*0.12,_C(t*0.5)*0.12,t*0.4);return;}
+if(di===0){
+const ly=h0+8.85,ba=t*1.35;addTorus(mb,0,ly,0,0.78,0.14,wa,14,5,_P*0.5,0,ba);addCrystal(mb,0,ly,0,0.48,1.05,wa);mb.addBox(_C(ba)*1.6,ly,_S(ba)*1.6,2.2,0.16,0.16,wa,-ba);mb.addBox(-_C(ba)*1.6,ly,-_S(ba)*1.6,2.2,0.16,0.16,wa,-ba);
+addSailboat(mb,-11.5,-0.32,8.4,0.4+_S(t*0.3)*0.08,t,0);addSailboat(mb,11.2,-0.32,7.6,-0.85+_C(t*0.25)*0.08,t,2.1);addSailboat(mb,-8.8,-0.32,-12.4,1.9+_S(t*0.22)*0.08,t,4.2);
+for(let k=0;k<4;k++){const a=t*(0.38+k*0.04)+k*1.57,rad=7.5+(k%2)*3.8;addSeabird(mb,_C(a)*rad,8.8+k*1.1+_S(t*1.6+k)*0.65,_S(a)*rad,-a,t*7.5+k*1.7,matMatte(0.95,0.94,0.9));}
+}else if(di===1){
+const cy=h0+9.2;addTorus(mb,0,cy,0,4.2,0.11,br,24,6,0.42,0.2,t*0.45);addTorus(mb,0,cy,0,3.1,0.09,br,20,5,-0.65+t*0.35,0.3,-t*0.6);addTorus(mb,0,cy,0,2,0.08,pc,18,5,0.9,t*0.55,t*0.85);
+for(let k=0;k<3;k++){const a=t*(0.7+k*0.35)+k*2.1,r=2+k*1.1;mb.addSphere(_C(a)*r,cy+_S(a*1.5)*0.6,_S(a)*r,0.24,0.24,0.24,k===1?wa:pc,7,5);}
+}else if(di===2){
+addTorus(mb,4.9,1.5,0,1.45,0.12,br,18,5,0,_P*0.5,0);for(let k=0;k<6;k++){const a=t*1.1+(k/6)*_P2;mb.addBox(4.9,1.5+_S(a)*1.35,_C(a)*1.35,0.55,0.16,0.28,matMatte(0.48,0.32,0.18),0);}
+for(let k=0;k<10;k++){const a=t*0.45+k*0.63,r=4.2+(k%4)*2.1,fx=_C(a)*r,fz=_S(a*1.2)*r;mb.addSphere(fx,hf(fx,fz)+1.3+_S(t*2.3+k*1.4)*0.55,fz,0.09,0.09,0.09,wa,6,5);}
+}else{
+for(let k=0;k<3;k++){const p=(t*0.45+k/3)%1;addTorus(mb,0,h0+1.4+p*7.6,0,2.4-p*0.85,0.09,k===1?wa:pc,18,5,0,0,t*(1.2+k*0.4));}
+for(let k=0;k<8;k++){const p=(t*0.35+k*0.125)%1,a=k*0.785+t*0.3;mb.addSphere(_C(a)*10.6,-0.3+p*6.5,_S(a)*10.6,0.1,0.1,0.1,wa,6,5);}
+}
+}
+export function emitStudioPrimitive(mb,obj){
+const[x,y,z]=obj.pos||[0,0,0],[sx,sy,sz]=obj.scale||[1.5,1.5,1.5],col=obj.color||[0.86,0.34,0.16],yaw=(obj.yawMilli||0)/1000,k=obj.primKind|0;
+if(k===1){mb.addBox(x,y+sy*0.3,z,sx,sy*0.6,sz,col,yaw);mb.addBox(x,y+sy*0.8,z,sx*0.84,sy*0.4,sz*0.84,col,yaw);}
+else if(k===2){mb.addBox(x,y+sy*0.08,z,sx*0.95,sy*0.16,sz*0.95,col,yaw);addTaperedCylinder(mb,x,y+sy*0.16,z,_X(sx,sz)*0.38,_X(sx,sz)*0.31,sy*0.68,col,14,true);mb.addBox(x,y+sy*0.92,z,sx*0.92,sy*0.16,sz*0.92,col,yaw);}
+else if(k===3){addRamp(mb,x,y,z,sx,sy,sz,col,yaw);}
+else if(k===4){const r=_X(sx,sy,sz)*0.42;addCrystal(mb,x,y+r+0.25,z,r*0.88,r*1.85,col);addTorus(mb,x,y+r+0.25,z,r*1.12,r*0.09,matMetal(0.88,0.72,0.32),16,6,0.45,0.2,yaw);}
+else{mb.addBox(x,y+sy*0.5,z,sx,sy,sz,col,yaw);mb.addBox(x,y+sy+0.03,z,sx*0.88,0.06,sz*0.88,matMetal(0.74,0.7,0.62),yaw);}
+}
+function closestPtTri3D(px,py,pz,ax,ay,az,bx,by,bz,cx,cy,cz){
+const abx=bx-ax,aby=by-ay,abz=bz-az,acx=cx-ax,acy=cy-ay,acz=cz-az,apx=px-ax,apy=py-ay,apz=pz-az,d1=abx*apx+aby*apy+abz*apz,d2=acx*apx+acy*apy+acz*apz;
+if(d1<=0&&d2<=0)return[ax,ay,az];const bpx=px-bx,bpy=py-by,bpz=pz-bz,d3=abx*bpx+aby*bpy+abz*bpz,d4=acx*bpx+acy*bpy+acz*bpz;
+if(d3>=0&&d4<=d3)return[bx,by,bz];const vc=d1*d4-d3*d2;if(vc<=0&&d1>=0&&d3<=0){const v=d1/(d1-d3);return[ax+v*abx,ay+v*aby,az+v*abz];}
+const cpx=px-cx,cpy=py-cy,cpz=pz-cz,d5=abx*cpx+aby*cpy+abz*cpz,d6=acx*cpx+acy*cpy+acz*cpz;if(d6>=0&&d5<=d6)return[cx,cy,cz];
+const vb=d5*d2-d1*d6;if(vb<=0&&d2>=0&&d6<=0){const w=d2/(d2-d6);return[ax+w*acx,ay+w*acy,az+w*acz];}
+const va=d3*d6-d5*d4;if(va<=0&&(d4-d3)>=0&&(d5-d6)>=0){const w=(d4-d3)/((d4-d3)+(d5-d6));return[bx+w*(cx-bx),by+w*(cy-by),bz+w*(cz-bz)];}
+const den=1/(va+vb+vc),v=vb*den,w=vc*den;return[ax+abx*v+acx*w,ay+aby*v+acy*w,az+abz*v+acz*w];
+}
+export function buildStaticColliderGrid(mesh){
+const walls=new Map(),floors=new Map();if(!mesh?.pos||!mesh?.idx)return{epoch:mesh?.epoch||0,walls,floors};
+const{pos,idx}=mesh,ins=(m,k,r)=>{let a=m.get(k);if(!a){a=[];m.set(k,a);}a.push(r);};
+for(let t=0;t+2<idx.length;t+=3){
+const i0=idx[t]*3,i1=idx[t+1]*3,i2=idx[t+2]*3,ax=pos[i0],ay=pos[i0+1],az=pos[i0+2],bx=pos[i1],by=pos[i1+1],bz=pos[i1+2],cx=pos[i2],cy=pos[i2+1],cz=pos[i2+2];
+const e1x=bx-ax,e1y=by-ay,e1z=bz-az,e2x=cx-ax,e2y=cy-ay,e2z=cz-az,nx=e1y*e2z-e1z*e2y,ny=e1z*e2x-e1x*e2z,nz=e1x*e2y-e1y*e2x,nl=_H(nx,ny,nz);
+if(nl<1e-6)continue;const nny=ny/nl,minX=_N(ax,bx,cx),maxX=_X(ax,bx,cx),minY=_N(ay,by,cy),maxY=_X(ay,by,cy),minZ=_N(az,bz,cz),maxZ=_X(az,bz,cz);
+const gx0=_M.floor(minX/2),gx1=_M.floor(maxX/2),gz0=_M.floor(minZ/2),gz1=_M.floor(maxZ/2);if((gx1-gx0+1)*(gz1-gz0+1)>64)continue;
+if(_A(nny)<0.68){const rec=[ax,ay,az,bx,by,bz,cx,cy,cz,nx/nl,nz/nl,minY,maxY];for(let gx=gx0;gx<=gx1;gx++)for(let gz=gz0;gz<=gz1;gz++)ins(walls,`${gx},${gz}`,rec);}
+else if(nny>=0.68){const rec=[ax,ay,az,bx,by,bz,cx,cy,cz,minX,maxX,minZ,maxZ];for(let gx=gx0;gx<=gx1;gx++)for(let gz=gz0;gz<=gz1;gz++)ins(floors,`${gx},${gz}`,rec);}
+}
+return{epoch:mesh.epoch||0,walls,floors};
+}
+export function resolveHorizontalCollision(grid,x0,z0,dx,dz,footY,radius=0.38){
+if(!grid?.walls?.size)return[x0+dx,z0+dz];const steps=_X(1,_M.ceil(_H(dx,dz)/0.12)),sx=dx/steps,sz=dz/steps;let px=x0,pz=z0;
+for(let s=0;s<steps;s++){px+=sx;pz+=sz;for(let pass=0;pass<3;pass++){
+const cx0=_M.floor(px/2),cz0=_M.floor(pz/2),seen=new Set();let bestD3=radius,bestRx=0,bestRz=0,bestNx=0,bestNz=0,hit=false;
+for(let ox=-1;ox<=1;ox++)for(let oz=-1;oz<=1;oz++){const list=grid.walls.get(`${cx0+ox},${cz0+oz}`);if(!list)continue;
+for(let k=0;k<list.length;k++){const r=list[k];if(seen.has(r)||r[12]<footY+0.30||r[11]>footY+1.65)continue;seen.add(r);
+const sy=_X(footY+0.45,_N(footY+1.55,_X(r[11],_N(r[12],footY+0.95)))),[qx,qy,qz]=closestPtTri3D(px,sy,pz,r[0],r[1],r[2],r[3],r[4],r[5],r[6],r[7],r[8]);
+if(qy<footY+0.25||qy>footY+1.70)continue;const rx=px-qx,ry=sy-qy,rz=pz-qz,d3=_H(rx,ry,rz);if(d3<bestD3){bestD3=d3;bestRx=rx;bestRz=rz;bestNx=r[9];bestNz=r[10];hit=true;}}}
+if(!hit)break;const hd=_H(bestRx,bestRz),push=radius-hd;
+if(push>1e-5){if(hd>1e-5){px+=(bestRx/hd)*push;pz+=(bestRz/hd)*push;}else{const nl=_H(bestNx,bestNz)||1;px+=(bestNx/nl)*radius;pz+=(bestNz/nl)*radius;}}else break;
+}}return[px,pz];
+}
+export function queryWalkableSurfaceY(grid,px,pz,footY,baseFloor){
+let best=baseFloor;const list=grid?.floors?.get(`${_M.floor(px/2)},${_M.floor(pz/2)}`);if(!list)return best;
+for(let k=0;k<list.length;k++){const r=list[k];if(px<r[9]-1e-4||px>r[10]+1e-4||pz<r[11]-1e-4||pz>r[12]+1e-4)continue;
+const v0x=r[6]-r[0],v0z=r[8]-r[2],v1x=r[3]-r[0],v1z=r[5]-r[2],v2x=px-r[0],v2z=pz-r[2],d00=v0x*v0x+v0z*v0z,d01=v0x*v1x+v0z*v1z,d02=v0x*v2x+v0z*v2z,d11=v1x*v1x+v1z*v1z,d12=v1x*v2x+v1z*v2z,den=d00*d11-d01*d01;
+if(_A(den)<1e-8)continue;const u=(d11*d02-d01*d12)/den,v=(d00*d12-d01*d02)/den;if(u>=-1e-4&&v>=-1e-4&&u+v<=1.0001){const ty=r[1]+u*(r[7]-r[1])+v*(r[4]-r[1]);if(ty<=footY+0.55&&ty>best)best=ty;}}
+return best;
 }
